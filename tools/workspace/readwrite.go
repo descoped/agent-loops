@@ -54,6 +54,13 @@ func WithMaxWriteBytes(n int) RWOption {
 // WithAllowedCommands registers the exact executable names that run_command may invoke.
 // When omitted or empty, run_command is not registered (fail closed).
 // Each name must be a bare command without path separators.
+//
+// Security note: only the executable name is allowlisted. Allowlisting a build,
+// package, or scripting tool (such as go, make, git, npm, or a shell) permits
+// arbitrary code execution via repository files or arguments and requires an
+// external container or OS-sandbox boundary when working on untrusted repositories.
+// On Linux, the first run_command execution also sets process-wide PR_SET_DUMPABLE=0
+// on the host process to block same-UID ptrace and /proc/<pid>/mem inspection.
 func WithAllowedCommands(cmds ...string) RWOption {
 	return func(s *ReadWriteSet) {
 		s.rawAllowedCommands = append(s.rawAllowedCommands, cmds...)
@@ -246,6 +253,9 @@ func (s *ReadWriteSet) writeFileTool() agentloops.Tool {
 			}
 			if len(in.Content) > s.maxWriteBytes {
 				return writeFileOutput{}, agentloops.DomainError(fmt.Sprintf("content size %d exceeds maximum %d bytes", len(in.Content), s.maxWriteBytes))
+			}
+			if strings.IndexByte(in.Content, 0) >= 0 {
+				return writeFileOutput{}, agentloops.DomainError(fmt.Sprintf("content for %q contains binary NUL byte", cleanPath))
 			}
 
 			if err := ensureSafeParentDirs(s.ro.root, cleanPath, true); err != nil {

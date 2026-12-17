@@ -341,13 +341,18 @@ func runGitCommand(ctx context.Context, absRepo string, maxOutBytes int, subArgs
 }
 
 func scrubbedGitEnv() []string {
-	env := make([]string, 0, len(safeGitEnvKeys)+1)
+	env := make([]string, 0, len(safeGitEnvKeys)+4)
 	for _, k := range safeGitEnvKeys {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
 		}
 	}
-	env = append(env, "GIT_TERMINAL_PROMPT=0")
+	env = append(env,
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_LITERAL_PATHSPECS=1",
+	)
 	return env
 }
 

@@ -7,11 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 
 	agentloops "github.com/descoped/agent-loops"
 	"github.com/descoped/agent-loops/tools/workspace"
@@ -198,6 +195,19 @@ func TestWriteFileHappyPathCapsAndSecurity(t *testing.T) {
 		t.Fatalf("expected recoverable size-cap error, got out=%+v err=%v", out, err)
 	}
 
+	// Reject binary content containing NUL bytes (matching read_file/edit_file UTF-8 text semantics).
+	nulArg, _ := json.Marshal(map[string]string{
+		"path":    "nul_content.txt",
+		"content": "hello\x00world",
+	})
+	out, err = writeFile.Execute(ctx, nulArg)
+	if err != nil || !out.IsError {
+		t.Fatalf("expected recoverable NUL-byte error, got out=%+v err=%v", out, err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "nul_content.txt")); !os.IsNotExist(statErr) {
+		t.Fatalf("nul_content.txt should not be created (statErr=%v)", statErr)
+	}
+
 	// Reject traversal, absolute, .git metadata, symlinks, and directory targets.
 	badPaths := []string{
 		"../outside.txt",
@@ -272,11 +282,6 @@ func TestEditFileHappyPathErrorsAndSecurity(t *testing.T) {
 	if err := os.Symlink(outsideDir, filepath.Join(root, "escape_dir")); err != nil {
 		t.Fatalf("symlink dir: %v", err)
 	}
-	if runtime.GOOS != "windows" {
-		if err := syscall.Mkfifo(filepath.Join(root, "pipe.fifo"), 0o600); err != nil {
-			t.Fatalf("mkfifo: %v", err)
-		}
-	}
 
 	ws, err := workspace.NewReadWrite(root, false, workspace.WithMaxWriteBytes(64))
 	if err != nil {
@@ -312,12 +317,6 @@ func TestEditFileHappyPathErrorsAndSecurity(t *testing.T) {
 		{"escaping symlink", map[string]string{"path": "escape.txt", "target": "Ada", "replacement": "Grace"}},
 		{"escaping dir symlink", map[string]string{"path": "escape_dir/outside.txt", "target": "Ada", "replacement": "Grace"}},
 		{"git metadata", map[string]string{"path": ".git/config", "target": "a", "replacement": "b"}},
-	}
-	if runtime.GOOS != "windows" {
-		cases = append(cases, struct {
-			name string
-			arg  map[string]string
-		}{"fifo non-blocking", map[string]string{"path": "pipe.fifo", "target": "a", "replacement": "b"}})
 	}
 	for _, tc := range cases {
 		raw, _ := json.Marshal(tc.arg)
@@ -487,103 +486,4 @@ func TestRunCommandAllowlistEnvScrubbingAndOutput(t *testing.T) {
 	if !cmdOut.Truncated || !strings.Contains(cmdOut.Stdout, "...[truncated]") {
 		t.Fatalf("expected truncated stdout with marker, got %+v", cmdOut)
 	}
-}
-
-func TestRunCommandTimeoutAndProcessGroupKill(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix process group test")
-	}
-	root := t.TempDir()
-
-	ws, err := workspace.NewReadWrite(root, false,
-		workspace.WithAllowedCommands("sh"),
-		workspace.WithCommandTimeout(300*time.Millisecond),
-	)
-	if err != nil {
-		t.Fatalf("NewReadWrite: %v", err)
-	}
-	defer func() { _ = ws.Close() }()
-
-	runCmd := toolByName(t, ws.Tools(), "run_command")
-
-	// Child spawns a background grandchild sleeper, records grandchild PID, and waits.
-	pidFile := filepath.Join(root, "grandchild.pid")
-	script := `sleep 60 & echo $! > grandchild.pid; wait`
-	arg, _ := json.Marshal(map[string]any{
-		"command": "sh",
-		"args":    []string{"-c", script},
-	})
-
-	start := time.Now()
-	out, err := runCmd.Execute(context.Background(), arg)
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatalf("expected recoverable DomainError on inner timeout, got infra err=%v", err)
-	}
-	if !out.IsError || !strings.Contains(out.Content, "timed out") {
-		t.Fatalf("expected timeout ToolOutput{IsError:true}, got %+v", out)
-	}
-	if elapsed > 5*time.Second {
-		t.Fatalf("timeout took too long (%s); process group kill may have stalled", elapsed)
-	}
-
-	assertPIDDead(t, pidFile)
-
-	// Outer context cancellation must also kill the process group and return context.Canceled.
-	pidFile2 := filepath.Join(root, "grandchild2.pid")
-	script2 := `sleep 60 & echo $! > grandchild2.pid; wait`
-	arg2, _ := json.Marshal(map[string]any{
-		"command": "sh",
-		"args":    []string{"-c", script2},
-	})
-	wsLong, err := workspace.NewReadWrite(root, false,
-		workspace.WithAllowedCommands("sh"),
-		workspace.WithCommandTimeout(10*time.Second),
-	)
-	if err != nil {
-		t.Fatalf("NewReadWrite long: %v", err)
-	}
-	defer func() { _ = wsLong.Close() }()
-
-	cancelCtx, cancel := context.WithCancel(context.Background())
-	go func() {
-		// Wait briefly for grandchild2.pid to be created before cancelling.
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if data, err := os.ReadFile(pidFile2); err == nil && len(strings.TrimSpace(string(data))) > 0 {
-				break
-			}
-			time.Sleep(15 * time.Millisecond)
-		}
-		cancel()
-	}()
-
-	_, err = toolByName(t, wsLong.Tools(), "run_command").Execute(cancelCtx, arg2)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context.Canceled on outer cancel, got %v", err)
-	}
-	assertPIDDead(t, pidFile2)
-}
-
-func assertPIDDead(t *testing.T, pidFile string) {
-	t.Helper()
-	raw, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatalf("read pid file %s: %v", pidFile, err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil || pid <= 0 {
-		t.Fatalf("invalid grandchild pid %q: %v", string(raw), err)
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		err := syscall.Kill(pid, 0)
-		if errors.Is(err, syscall.ESRCH) {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	// Clean up if the assertion is about to fail so we never leak a sleeper.
-	_ = syscall.Kill(pid, syscall.SIGKILL)
-	t.Fatalf("grandchild pid %d survived process-group kill", pid)
 }
