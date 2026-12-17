@@ -895,3 +895,271 @@ func TestLoopEndToEndCassetteReplay(t *testing.T) {
 	}
 	_ = repRouter.Close()
 }
+
+func TestLoopTurn0CrossVendorFallbackPinsSubsequentTurnsAndFinalize(t *testing.T) {
+	pOAI := mustProfile(t, llmclient.ProviderProfileParams{ID: "oai", Kind: llmclient.ProviderKindOpenAI, Serves: []string{"m-oai"}})
+	pAnt := mustProfile(t, llmclient.ProviderProfileParams{ID: "ant", Kind: llmclient.ProviderKindAnthropic, Serves: []string{"m-ant"}})
+	catalog := []llmclient.ModelSpec{
+		{Provider: "openai", ID: "m-oai", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)},
+		{Provider: "anthropic", ID: "m-ant", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse)},
+	}
+	cfg := agentloops.RouterConfig{
+		Profiles: []*llmclient.ProviderProfile{pOAI, pAnt},
+		Catalog:  catalog,
+		Roles: map[string]agentloops.RoleConfig{
+			"worker": {Target: "m-oai", Fallback: []string{"m-ant"}, MaxTokens: 128, RequireToolUse: true},
+		},
+	}
+
+	oaiProv := newStubProvider("oai", llmclient.ProviderKindOpenAI,
+		llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)
+	oaiProv.handler = func(_ context.Context, _ llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+		return nil, llmclient.NewRateLimitedError(nil)
+	}
+	antProv := newStubProvider("ant", llmclient.ProviderKindAnthropic,
+		llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse) // no structured_outputs
+	antProv.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+		switch callIdx {
+		case 0:
+			return &llmclient.LlmResponse{
+				Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "t1", Name: "lookup", Input: map[string]any{"k": "ada"}}},
+				FinishReason: llmclient.FinishReasonToolUse{},
+				Usage:        llmclient.TokenUsage{InputTokens: 15, OutputTokens: 8},
+				ModelID:      req.Model,
+			}, nil
+		case 1:
+			return &llmclient.LlmResponse{
+				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "ready to finalize"}},
+				FinishReason: llmclient.FinishReasonEndTurn{},
+				Usage:        llmclient.TokenUsage{InputTokens: 30, OutputTokens: 6},
+				ModelID:      req.Model,
+			}, nil
+		case 2:
+			return &llmclient.LlmResponse{
+				Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "fin-1", Name: "emit_report", Input: map[string]any{"content": "Pinned fallback artifact"}}},
+				FinishReason: llmclient.FinishReasonToolUse{},
+				Usage:        llmclient.TokenUsage{InputTokens: 45, OutputTokens: 10},
+				ModelID:      req.Model,
+			}, nil
+		default:
+			t.Fatalf("unexpected anthropic call %d", callIdx)
+			return nil, nil
+		}
+	}
+
+	r, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{"oai": oaiProv, "ant": antProv}, nil, "r-fb")
+	if err != nil {
+		t.Fatalf("NewRouterFromProviders: %v", err)
+	}
+	lookup := funcTool{
+		def: llmclient.ToolDefinition{Name: "lookup", Description: "lookup", InputSchema: map[string]any{"type": "object"}},
+		fn: func(_ context.Context, _ json.RawMessage) (agentloops.ToolOutput, error) {
+			return agentloops.ToolOutput{Content: "found"}, nil
+		},
+	}
+	res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+		Router: r, TurnSelector: agentloops.StaticTurn("worker", 128), Tools: []agentloops.Tool{lookup},
+		ArtifactSchema: testArtifactSchema(), Budget: agentloops.Budget{MaxTurns: 5},
+	}, agentloops.RunRequest{RunID: "run-fb-pin", Prompt: agentloops.Prompt{Task: "Do work"}})
+
+	if res.StopReason != agentloops.StopCompleted || res.Artifact.Content != "Pinned fallback artifact" {
+		t.Fatalf("expected pinned fallback completion, got stop=%s art=%+v err=%v", res.StopReason, res.Artifact, res.Err)
+	}
+	if res.ProviderKind != llmclient.ProviderKindAnthropic || res.ProfileID != "ant" {
+		t.Fatalf("expected active provider anthropic/ant, got %s/%s", res.ProviderKind, res.ProfileID)
+	}
+	// OpenAI was called ONLY once on turn 0; turns 1 and 2 went directly to Anthropic without retrying OpenAI.
+	if len(oaiProv.recordedCalls()) != 1 {
+		t.Fatalf("expected exactly 1 OpenAI attempt (turn 0), got %d", len(oaiProv.recordedCalls()))
+	}
+	antCalls := antProv.recordedCalls()
+	if len(antCalls) != 3 {
+		t.Fatalf("expected 3 Anthropic calls (turn 0, turn 1, finalize), got %d", len(antCalls))
+	}
+	// Coerce tool must have been included from turn 0 and remain identical across all calls.
+	if len(antCalls[0].Tools) != 2 || antCalls[0].Tools[1].Name != "emit_report" {
+		t.Fatalf("expected emit_report in turn-0 tools, got %+v", antCalls[0].Tools)
+	}
+	if !reflect.DeepEqual(antCalls[0].Tools, antCalls[2].Tools) {
+		t.Fatal("tools must stay identical between turn 0 and finalize")
+	}
+}
+
+func TestLoopArtifactPreservesCustomFieldsWithContentKey(t *testing.T) {
+	prov := newStubProvider("oai", llmclient.ProviderKindOpenAI)
+	rawJSON := `{"title":"Quarterly Report","content":"Summary body","sections":["intro","metrics"]}`
+	prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+		if callIdx == 0 {
+			return &llmclient.LlmResponse{
+				Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "done"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+			}, nil
+		}
+		return &llmclient.LlmResponse{
+			Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: rawJSON}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+		}, nil
+	}
+	res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+		SingleProvider: prov, TurnSelector: agentloops.StaticTurn("m1", 128), ArtifactSchema: testArtifactSchema(), Budget: agentloops.Budget{MaxTurns: 3},
+	}, agentloops.RunRequest{RunID: "run-custom-json", Prompt: agentloops.Prompt{Task: "report"}})
+
+	if res.StopReason != agentloops.StopCompleted || res.Artifact.Content != rawJSON {
+		t.Fatalf("expected full raw JSON preserved when extra keys exist, got stop=%s art=%+v err=%v", res.StopReason, res.Artifact, res.Err)
+	}
+}
+
+func TestLoopRunEndEmittedWithNonCancelledContext(t *testing.T) {
+	var runEndSawLiveCtx atomic.Bool
+	sink := &memTraceSink{
+		emitHook: func(ctx context.Context, ev agentloops.TraceEvent) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if ev.Kind == agentloops.TraceRunEnd {
+				runEndSawLiveCtx.Store(true)
+			}
+			return nil
+		},
+	}
+	ks := &toggleKillSwitch{reason: "halt now"}
+	prov := newStubProvider("oai", llmclient.ProviderKindOpenAI)
+	prov.handler = func(ctx context.Context, _ llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+		<-ctx.Done()
+		return nil, llmclient.NewCancelledError()
+	}
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		ks.halted.Store(true)
+	}()
+
+	res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+		SingleProvider: prov, TurnSelector: agentloops.StaticTurn("m1", 64), KillSwitch: ks, TraceSink: sink,
+		Budget: agentloops.Budget{MaxTurns: 2, KillSwitchPoll: agentloops.Duration(5 * time.Millisecond)},
+	}, agentloops.RunRequest{RunID: "run-ctx-end", Prompt: agentloops.Prompt{Task: "wait"}})
+
+	if res.StopReason != agentloops.StopKillSwitched {
+		t.Fatalf("expected StopKillSwitched, got %s", res.StopReason)
+	}
+	if !runEndSawLiveCtx.Load() {
+		t.Fatal("expected TraceRunEnd to be emitted with a non-cancelled context")
+	}
+}
+
+func TestLoopExplicitMessagesProviderKindMismatchWithoutOpaqueBlocks(t *testing.T) {
+	prov := newStubProvider("oai", llmclient.ProviderKindOpenAI)
+	res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+		SingleProvider: prov, TurnSelector: agentloops.StaticTurn("m1", 64), Budget: agentloops.Budget{MaxTurns: 2},
+	}, agentloops.RunRequest{
+		RunID:                "run-explicit-kind",
+		Messages:             []llmclient.Message{llmclient.UserMessage("plain text history")},
+		MessagesProviderKind: llmclient.ProviderKindAnthropic,
+	})
+	if res.StopReason != agentloops.StopError || len(prov.recordedCalls()) != 0 {
+		t.Fatalf("expected pre-turn-0 StopError on explicit MessagesProviderKind mismatch, got stop=%s calls=%d", res.StopReason, len(prov.recordedCalls()))
+	}
+}
+
+func TestLoopPerToolTimeoutRecoversWhileOuterWallClockHalts(t *testing.T) {
+	t.Run("per-tool timeout returns IsError tool result and recovers", func(t *testing.T) {
+		prov := newStubProvider("oai", llmclient.ProviderKindOpenAI)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			if callIdx == 0 {
+				return &llmclient.LlmResponse{
+					Content: []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "slow-1", Name: "slow"}}, FinishReason: llmclient.FinishReasonToolUse{}, ModelID: req.Model,
+				}, nil
+			}
+			return &llmclient.LlmResponse{
+				Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "recovered from timeout"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+			}, nil
+		}
+		slow := funcTool{
+			def: llmclient.ToolDefinition{Name: "slow", Description: "slow", InputSchema: map[string]any{"type": "object"}},
+			fn: func(ctx context.Context, _ json.RawMessage) (agentloops.ToolOutput, error) {
+				<-ctx.Done()
+				return agentloops.ToolOutput{}, ctx.Err()
+			},
+		}
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("m1", 64), Tools: []agentloops.Tool{slow},
+			Budget: agentloops.Budget{MaxTurns: 3, ToolTimeout: agentloops.Duration(15 * time.Millisecond), MaxWallClock: agentloops.Duration(2 * time.Second)},
+		}, agentloops.RunRequest{RunID: "run-tool-to", Prompt: agentloops.Prompt{Task: "call slow"}})
+
+		if res.StopReason != agentloops.StopCompleted || res.Artifact.Content != "recovered from timeout" {
+			t.Fatalf("expected recovery after tool timeout, got stop=%s art=%+v err=%v", res.StopReason, res.Artifact, res.Err)
+		}
+		calls := prov.recordedCalls()
+		lastMsg := calls[1].Messages[len(calls[1].Messages)-1]
+		rb := lastMsg.Content[0].(llmclient.ToolResultBlock)
+		if !rb.IsError || rb.Output != "tool timed out" {
+			t.Fatalf("expected timeout error tool result, got %+v", rb)
+		}
+	})
+
+	t.Run("outer wall-clock expiry during tool execution halts with StopTimeout", func(t *testing.T) {
+		prov := newStubProvider("oai", llmclient.ProviderKindOpenAI)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+			return &llmclient.LlmResponse{
+				Content: []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "slow-2", Name: "slow"}}, FinishReason: llmclient.FinishReasonToolUse{}, ModelID: req.Model,
+			}, nil
+		}
+		slow := funcTool{
+			def: llmclient.ToolDefinition{Name: "slow", Description: "slow", InputSchema: map[string]any{"type": "object"}},
+			fn: func(ctx context.Context, _ json.RawMessage) (agentloops.ToolOutput, error) {
+				<-ctx.Done()
+				return agentloops.ToolOutput{}, ctx.Err()
+			},
+		}
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("m1", 64), Tools: []agentloops.Tool{slow},
+			Budget: agentloops.Budget{MaxTurns: 3, MaxWallClock: agentloops.Duration(20 * time.Millisecond), ToolTimeout: agentloops.Duration(5 * time.Second)},
+		}, agentloops.RunRequest{RunID: "run-wall-to", Prompt: agentloops.Prompt{Task: "call slow"}})
+
+		if res.StopReason != agentloops.StopTimeout {
+			t.Fatalf("expected StopTimeout on outer wall-clock expiry, got %s (err=%v)", res.StopReason, res.Err)
+		}
+	})
+}
+
+func TestLoopCompactorCoalescesConsecutiveUserMessages(t *testing.T) {
+	prov := newStubProvider("ant", llmclient.ProviderKindAnthropic)
+	prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+		if callIdx == 0 {
+			return &llmclient.LlmResponse{
+				Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "1", Name: "noop"}},
+				FinishReason: llmclient.FinishReasonToolUse{},
+				ModelID:      req.Model,
+			}, nil
+		}
+		return &llmclient.LlmResponse{
+			Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "coalesced ok"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+		}, nil
+	}
+	noop := funcTool{
+		def: llmclient.ToolDefinition{Name: "noop", Description: "noop", InputSchema: map[string]any{"type": "object"}},
+		fn: func(_ context.Context, _ json.RawMessage) (agentloops.ToolOutput, error) {
+			return agentloops.ToolOutput{Content: "ok"}, nil
+		},
+	}
+	compactor := compactorFunc(func(_ context.Context, _ []llmclient.Message, _ agentloops.TurnContext) ([]llmclient.Message, error) {
+		return []llmclient.Message{
+			llmclient.UserMessage("part one"),
+			{Role: llmclient.RoleAssistant, Content: []llmclient.ContentBlock{llmclient.ThinkingBlock{Text: "only thinking"}}},
+			llmclient.UserMessage("part two"),
+		}, nil
+	})
+	res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+		SingleProvider: prov, TurnSelector: agentloops.StaticTurn("m1", 64), Tools: []agentloops.Tool{noop},
+		Compactor: compactor, Budget: agentloops.Budget{MaxTurns: 3},
+	}, agentloops.RunRequest{RunID: "run-coalesce", Prompt: agentloops.Prompt{Task: "go"}})
+
+	if res.StopReason != agentloops.StopCompleted {
+		t.Fatalf("expected completed, got stop=%s err=%v", res.StopReason, res.Err)
+	}
+	calls := prov.recordedCalls()
+	if len(calls[1].Messages) != 1 || calls[1].Messages[0].Role != llmclient.RoleUser {
+		t.Fatalf("expected coalesced single user message, got %+v", calls[1].Messages)
+	}
+	blocks := calls[1].Messages[0].Content
+	if len(blocks) != 2 || blocks[0].(llmclient.TextBlock).Text != "part one" || blocks[1].(llmclient.TextBlock).Text != "part two" {
+		t.Fatalf("expected preserved content blocks in order, got %+v", blocks)
+	}
+}

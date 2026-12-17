@@ -58,12 +58,13 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 	if !isShared {
 		gctx, _, stopGuard = StartGuard(ctx, cfg.Budget, ks)
 	}
-	emit := func(ev TraceEvent) {
+	emitWith := func(emitCtx context.Context, ev TraceEvent) {
 		if sink != nil {
 			ev.RunID, ev.ThreadID, ev.Timestamp = runID, threadID, time.Now().UTC()
-			_ = sink.Emit(gctx, ev)
+			_ = sink.Emit(emitCtx, ev)
 		}
 	}
+	emit := func(ev TraceEvent) { emitWith(gctx, ev) }
 	if !isShared {
 		emit(TraceEvent{Kind: TraceRunStart, Message: cfg.Name})
 	}
@@ -72,7 +73,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 	var toolDefs []llmclient.ToolDefinition
 	var ctxWindow, prevConvTokens uint64
 	var lastFinish llmclient.FinishReason
-	sysAccounted, accountedMsgs, toolErrs, retriedTrunc, finalizing := false, 0, 0, false, false
+	sysAccounted, accountedMsgs, toolErrs, retriedTrunc, finalizing, finalizeCoerced := false, 0, 0, false, false, false
 	allMsgs := func() []llmclient.Message {
 		if sysMsg == nil {
 			return slices.Clone(convMsgs)
@@ -85,8 +86,10 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			res.TraceDropped = cfg.Router.TraceDropped()
 		}
 		if !isShared {
+			endCtx, endCancel := context.WithTimeout(context.WithoutCancel(gctx), 5*time.Second)
 			u := res.Usage
-			emit(TraceEvent{Kind: TraceRunEnd, StopReason: res.StopReason, Usage: &u})
+			emitWith(endCtx, TraceEvent{Kind: TraceRunEnd, StopReason: res.StopReason, Usage: &u})
+			endCancel()
 			stopGuard()
 			if ferr := FlushTrace(ctx, sink); ferr != nil && cfg.TraceRequired && res.StopReason == StopCompleted {
 				res.StopReason, res.Err = StopError, fmt.Errorf("flush trace: %w", ferr)
@@ -138,21 +141,31 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		if err != nil {
 			return fail(stopOrErr(), err)
 		}
-		route, err := resolveLoopRoute(cfg, target.ModelOrAlias)
+		candidates, err := resolveLoopCandidates(cfg, target.ModelOrAlias, activeKind, activeProfile)
 		if err != nil {
 			return fail(StopError, err)
 		}
+		route := candidates[0]
 		if turn == 0 {
-			if opaqueEntry {
-				if req.MessagesProviderKind == "" || req.MessagesProviderKind != route.ProviderKind || (route.ProviderKind == llmclient.ProviderKindOpenAICompatible && req.MessagesProfileID != route.ProfileID) {
-					return fail(StopError, fmt.Errorf("messages with thinking/signed blocks require matching provider (%q/%q vs %q/%q)", req.MessagesProviderKind, req.MessagesProfileID, route.ProviderKind, route.ProfileID))
+			if opaqueEntry || req.MessagesProviderKind != "" {
+				if req.MessagesProviderKind == "" || !sameFamily(route, req.MessagesProviderKind, req.MessagesProfileID) {
+					return fail(StopError, fmt.Errorf("messages provider (%q/%q) does not match turn-0 route (%q/%q)", req.MessagesProviderKind, req.MessagesProfileID, route.ProviderKind, route.ProfileID))
 				}
 				activeKind, activeProfile = route.ProviderKind, route.ProfileID
+				if cfg.Router != nil {
+					candidates, err = cfg.Router.resolveCandidates(target.ModelOrAlias, activeKind, activeProfile)
+					if err != nil {
+						return fail(StopError, err)
+					}
+					route = candidates[0]
+				}
 			}
 			for _, t := range cfg.Tools {
 				toolDefs = append(toolDefs, t.Definition())
 			}
-			if cfg.ArtifactSchema != nil && !route.Provider.CapabilitiesFor(route.CanonicalModel).Has(llmclient.CapabilityStructuredOutputs) {
+			if cfg.ArtifactSchema != nil && slices.ContainsFunc(candidates, func(c ResolvedRoute) bool {
+				return !c.Provider.CapabilitiesFor(c.CanonicalModel).Has(llmclient.CapabilityStructuredOutputs)
+			}) {
 				name := strings.TrimSpace(cfg.ArtifactSchema.Name)
 				if _, dup := toolMap[name]; dup {
 					return fail(StopError, fmt.Errorf("artifact finalize tool %q collides with registered tool", name))
@@ -161,17 +174,15 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				toolDefs, coerceTool = append(toolDefs, def), name
 			}
 		}
-		if activeKind != "" && (route.ProviderKind != activeKind || (activeKind == llmclient.ProviderKindOpenAICompatible && route.ProfileID != activeProfile)) {
-			return fail(StopError, fmt.Errorf("mid-conversation provider switch (%q/%q -> %q/%q) forbidden", activeKind, activeProfile, route.ProviderKind, route.ProfileID))
-		}
 		if finalizing {
-			if coerceTool == "" {
-				if !route.Provider.CapabilitiesFor(route.CanonicalModel).Has(llmclient.CapabilityStructuredOutputs) {
-					return fail(StopError, fmt.Errorf("finalize model %q lacks structured_outputs capability", route.CanonicalModel))
-				}
+			if route.Provider.CapabilitiesFor(route.CanonicalModel).Has(llmclient.CapabilityStructuredOutputs) {
+				finalizeCoerced = false
 				target.ResponseFormat, target.ToolChoice = llmclient.ResponseFormatJSONSchema{Name: cfg.ArtifactSchema.Name, Schema: cfg.ArtifactSchema.Schema}, llmclient.ToolChoiceNone{}
-			} else {
+			} else if coerceTool != "" {
+				finalizeCoerced = true
 				target.ResponseFormat, target.ToolChoice = nil, llmclient.ToolChoiceTool{Name: coerceTool}
+			} else {
+				return fail(StopError, fmt.Errorf("finalize model %q lacks structured_outputs capability", route.CanonicalModel))
 			}
 		}
 		if cfg.Router != nil {
@@ -204,11 +215,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		var resp *llmclient.LlmResponse
 		used := route
 		if cfg.Router != nil {
-			dt := turn
-			if activeKind != "" && dt == 0 {
-				dt = 1
-			}
-			resp, used, err = cfg.Router.dispatchRoleRoute(gctx, target.ModelOrAlias, llmReq, dt)
+			resp, used, err = cfg.Router.dispatchCandidates(gctx, candidates, llmReq, turn)
 		} else {
 			resp, err = cfg.SingleProvider.Dispatch(gctx, llmReq)
 		}
@@ -253,7 +260,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			}
 			return fail(StopMaxTokens, nil)
 		case llmclient.FinishReasonToolUse:
-			if finalizing && coerceTool != "" {
+			if finalizing && finalizeCoerced {
 				res.StopReason, res.Artifact, res.Err = extractArtifact(resp, cfg.ArtifactSchema, coerceTool)
 				return res
 			}
@@ -294,9 +301,15 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 					tctx, cancel = context.WithTimeout(gctx, timeout)
 				}
 				out, tErr := tool.Execute(tctx, rawIn)
+				toolTimedOut := tErr != nil && gctx.Err() == nil && errors.Is(tctx.Err(), context.DeadlineExceeded)
 				cancel()
 				emit(TraceEvent{TurnIndex: turn, Kind: TraceToolEnd, ToolName: call.Name})
 				if tErr != nil {
+					if toolTimedOut {
+						errs++
+						results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: "tool timed out", IsError: true})
+						continue
+					}
 					return fail(stopOrErr(), fmt.Errorf("tool %q: %w", call.Name, tErr))
 				}
 				if out.IsError {
@@ -324,7 +337,11 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				convMsgs = append(convMsgs, llmclient.UserMessage(finalizeUserPrompt))
 				continue
 			}
-			res.StopReason, res.Artifact, res.Err = extractArtifact(resp, cfg.ArtifactSchema, coerceTool)
+			finCoerce := ""
+			if finalizeCoerced {
+				finCoerce = coerceTool
+			}
+			res.StopReason, res.Artifact, res.Err = extractArtifact(resp, cfg.ArtifactSchema, finCoerce)
 			return res
 		default:
 			return fail(StopError, fmt.Errorf("unexpected finish reason %T", resp.FinishReason))
@@ -379,14 +396,18 @@ func prepareLoop(cfg LoopConfig, req RunRequest) (map[string]Tool, *llmclient.Me
 	return tools, sys, conv, nil
 }
 
-func resolveLoopRoute(cfg LoopConfig, modelOrAlias string) (ResolvedRoute, error) {
+func resolveLoopCandidates(cfg LoopConfig, modelOrAlias string, activeKind llmclient.ProviderKind, activeProfile string) ([]ResolvedRoute, error) {
 	if cfg.Router != nil {
-		return cfg.Router.Resolve(modelOrAlias)
+		return cfg.Router.resolveCandidates(modelOrAlias, activeKind, activeProfile)
 	}
 	if strings.TrimSpace(modelOrAlias) == "" {
-		return ResolvedRoute{}, errors.New("model_or_alias must not be empty")
+		return nil, errors.New("model_or_alias must not be empty")
 	}
-	return ResolvedRoute{CanonicalModel: modelOrAlias, ProviderKind: cfg.SingleProvider.Kind(), Provider: cfg.SingleProvider}, nil
+	r := ResolvedRoute{CanonicalModel: modelOrAlias, ProviderKind: cfg.SingleProvider.Kind(), Provider: cfg.SingleProvider}
+	if activeKind != "" && !sameFamily(r, activeKind, activeProfile) {
+		return nil, fmt.Errorf("mid-conversation provider switch (%q -> %q) forbidden", activeKind, r.ProviderKind)
+	}
+	return []ResolvedRoute{r}, nil
 }
 
 func encodedBytes(msgs ...llmclient.Message) int {
@@ -415,7 +436,7 @@ func extractArtifact(resp *llmclient.LlmResponse, schema *ArtifactSchema, coerce
 	format := cmp.Or(strings.TrimSpace(schema.Format), "json")
 	var probe map[string]any
 	if json.Unmarshal(raw, &probe) == nil {
-		if c, ok := probe["content"].(string); ok {
+		if c, ok := probe["content"].(string); ok && onlyArtifactKeys(probe) {
 			var art Artifact
 			_ = json.Unmarshal(raw, &art)
 			art.Content, art.Format = c, format
@@ -423,6 +444,15 @@ func extractArtifact(resp *llmclient.LlmResponse, schema *ArtifactSchema, coerce
 		}
 	}
 	return StopCompleted, Artifact{Format: format, Content: string(raw)}, nil
+}
+
+func onlyArtifactKeys(m map[string]any) bool {
+	for k := range m {
+		if k != "content" && k != "citations" && k != "metadata" && k != "format" {
+			return false
+		}
+	}
+	return true
 }
 
 func hasOpaqueBlocks(msgs []llmclient.Message) bool {
@@ -455,9 +485,14 @@ func stripThinking(msgs []llmclient.Message) []llmclient.Message {
 				blocks = append(blocks, block)
 			}
 		}
-		if len(blocks) > 0 {
-			out = append(out, llmclient.Message{Role: m.Role, Content: blocks})
+		if len(blocks) == 0 {
+			continue
 		}
+		if m.Role == llmclient.RoleUser && len(out) > 0 && out[len(out)-1].Role == llmclient.RoleUser {
+			out[len(out)-1].Content = append(out[len(out)-1].Content, blocks...)
+			continue
+		}
+		out = append(out, llmclient.Message{Role: m.Role, Content: blocks})
 	}
 	return out
 }

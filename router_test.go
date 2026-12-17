@@ -230,6 +230,38 @@ func TestNewRouterWithLoopbackObserverAndCloseWipesCreds(t *testing.T) {
 	}
 }
 
+func TestNewRouterCloseOnlyWipesConfiguredProfileCredentials(t *testing.T) {
+	prof := mustProfile(t, llmclient.ProviderProfileParams{ID: "oai", Kind: llmclient.ProviderKindOpenAI, Serves: []string{"m1"}})
+	otherProf := mustProfile(t, llmclient.ProviderProfileParams{ID: "unused", Kind: llmclient.ProviderKindOpenAI, Serves: []string{"m2"}})
+	usedCred, _ := llmclient.NewAPIKeyCredential("sk-used-key")
+	unrelatedCred, _ := llmclient.NewAPIKeyCredential("sk-unrelated-key")
+	defer func() { _ = unrelatedCred.Close() }()
+
+	cfg := agentloops.RouterConfig{
+		Profiles: []*llmclient.ProviderProfile{prof},
+		Catalog:  []llmclient.ModelSpec{{Provider: "openai", ID: "m1", ContextWindow: 8000, MaxOutput: 1000, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)}},
+		Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "m1"}},
+	}
+	r, err := agentloops.NewRouter(cfg, map[string]*llmclient.ProviderCredential{
+		"oai":    usedCred,
+		"unused": unrelatedCred,
+	}, nil, "run-scoped")
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := llmclient.CreateProvider(prof, usedCred, llmclient.DefaultClientOptions()); err == nil {
+		t.Fatal("expected used profile credential to be wiped on Close")
+	}
+	otherProv, err := llmclient.CreateProvider(otherProf, unrelatedCred, llmclient.DefaultClientOptions())
+	if err != nil {
+		t.Fatalf("unrelated credential must NOT be wiped by Router.Close: %v", err)
+	}
+	_ = otherProv.Close()
+}
+
 func TestNewRouterMissingCredentialAndPartialCleanup(t *testing.T) {
 	p1 := mustProfile(t, llmclient.ProviderProfileParams{ID: "p1", Kind: llmclient.ProviderKindOpenAI, Serves: []string{"m1"}})
 	p2 := mustProfile(t, llmclient.ProviderProfileParams{ID: "p2", Kind: llmclient.ProviderKindAnthropic, Serves: []string{"m2"}})
@@ -428,6 +460,15 @@ func TestRouterDistinctCheckerEnforcement(t *testing.T) {
 	if _, err := agentloops.NewRouterFromProviders(cfg, provs, nil, "r"); err == nil {
 		t.Fatal("expected error for missing authoring role")
 	}
+
+	// Explicitly named CheckerRole missing from cfg.Roles fails startup.
+	cfg.AuthoringRoles = nil
+	cfg.CheckerRole = "custom-checker"
+	cfg.Roles = map[string]agentloops.RoleConfig{"maker": {Target: "m-a"}}
+	if _, err := agentloops.NewRouterFromProviders(cfg, provs, nil, "r"); err == nil {
+		t.Fatal("expected error when explicit CheckerRole is missing from roles")
+	}
+	cfg.CheckerRole = ""
 
 	// Opt-out with RequireDistinctChecker=false allows shared models.
 	cfg.AuthoringRoles = nil

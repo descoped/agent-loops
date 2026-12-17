@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -65,7 +66,12 @@ func NewRouter(cfg RouterConfig, creds map[string]*llmclient.ProviderCredential,
 		_ = r.Close()
 		return nil, err
 	}
-	r.creds = maps.Clone(creds)
+	r.creds = make(map[string]*llmclient.ProviderCredential, len(cfg.Profiles))
+	for _, p := range cfg.Profiles {
+		if c := creds[p.ID()]; c != nil {
+			r.creds[p.ID()] = c
+		}
+	}
 	return r, nil
 }
 
@@ -124,9 +130,15 @@ func (r *Router) validateStartup() error {
 			authoring[m] = struct{}{}
 		}
 	}
-	for _, m := range roleModels[r.cfg.EffectiveCheckerRole()] {
+	// Single-role routers without a default "checker" role are allowed; an explicitly named checker_role must exist.
+	checkerRole := r.cfg.EffectiveCheckerRole()
+	checkerModels, hasChecker := roleModels[checkerRole]
+	if !hasChecker && strings.TrimSpace(r.cfg.CheckerRole) != "" {
+		return fmt.Errorf("checker role %q not found in roles", checkerRole)
+	}
+	for _, m := range checkerModels {
 		if _, dup := authoring[m]; dup {
-			return fmt.Errorf("checker role %q shares canonical model %q with authoring role", r.cfg.EffectiveCheckerRole(), m)
+			return fmt.Errorf("checker role %q shares canonical model %q with authoring role", checkerRole, m)
 		}
 	}
 	return nil
@@ -151,6 +163,34 @@ func (r *Router) resolveDirect(modelOrAlias string) (ResolvedRoute, error) {
 	return ResolvedRoute{route.CanonicalModel, route.ProfileID, kind, r.cfg.Catalog[si], r.providers[route.ProfileID]}, nil
 }
 
+func (r *Router) resolveCandidates(roleOrModel string, kind llmclient.ProviderKind, profileID string) ([]ResolvedRoute, error) {
+	targets := []string{roleOrModel}
+	if role, ok := r.cfg.Roles[roleOrModel]; ok {
+		targets = append([]string{role.Target}, role.Fallback...)
+	}
+	out := make([]ResolvedRoute, 0, len(targets))
+	for i, t := range targets {
+		res, err := r.resolveDirect(t)
+		if err != nil {
+			if i == 0 {
+				return nil, err
+			}
+			continue
+		}
+		if kind == "" || sameFamily(res, kind, profileID) {
+			out = append(out, res)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no candidate for %q matches active provider (%q/%q)", roleOrModel, kind, profileID)
+	}
+	return out, nil
+}
+
+func sameFamily(r ResolvedRoute, kind llmclient.ProviderKind, profileID string) bool {
+	return r.ProviderKind == kind && (kind != llmclient.ProviderKindOpenAICompatible || r.ProfileID == profileID)
+}
+
 // Resolve maps a configured role name (via its primary Target) or direct model/alias to a ResolvedRoute.
 func (r *Router) Resolve(roleOrModel string) (ResolvedRoute, error) {
 	if role, ok := r.cfg.Roles[roleOrModel]; ok {
@@ -167,31 +207,34 @@ func (r *Router) RoleConfig(role string) (RoleConfig, bool) {
 
 // DispatchRole dispatches req to role (or direct model/alias) with bounded failover.
 func (r *Router) DispatchRole(ctx context.Context, role string, req llmclient.LlmRequest, turnIndex int) (*llmclient.LlmResponse, llmclient.ProviderKind, error) {
-	resp, route, err := r.dispatchRoleRoute(ctx, role, req, turnIndex)
+	candidates, err := r.resolveCandidates(role, "", "")
+	if err != nil {
+		return nil, "", err
+	}
+	if turnIndex > 0 && len(candidates) > 1 {
+		primary := candidates[0]
+		filtered := []ResolvedRoute{primary}
+		for _, fb := range candidates[1:] {
+			if sameFamily(fb, primary.ProviderKind, primary.ProfileID) {
+				filtered = append(filtered, fb)
+			}
+		}
+		candidates = filtered
+	}
+	resp, route, err := r.dispatchCandidates(ctx, candidates, req, turnIndex)
 	return resp, route.ProviderKind, err
 }
 
-func (r *Router) dispatchRoleRoute(ctx context.Context, roleOrModel string, req llmclient.LlmRequest, turnIndex int) (*llmclient.LlmResponse, ResolvedRoute, error) {
-	targets := []string{roleOrModel}
-	if role, ok := r.cfg.Roles[roleOrModel]; ok {
-		targets = append([]string{role.Target}, role.Fallback...)
-	}
-	primary, err := r.resolveDirect(targets[0])
-	if err != nil {
-		return nil, ResolvedRoute{}, err
-	}
+func (r *Router) dispatchCandidates(ctx context.Context, candidates []ResolvedRoute, req llmclient.LlmRequest, turnIndex int) (*llmclient.LlmResponse, ResolvedRoute, error) {
+	primary := candidates[0]
 	req.Model = primary.CanonicalModel
 	resp, err := primary.Provider.Dispatch(ctx, req)
 	kind, ok := failoverKind(err)
-	if err == nil || !ok || len(targets) == 1 {
+	if err == nil || !ok || len(candidates) == 1 {
 		return resp, primary, err
 	}
 	prev, lastErr := primary, err
-	for _, fbTarget := range targets[1:] {
-		fb, fbErr := r.resolveDirect(fbTarget)
-		if fbErr != nil || (turnIndex > 0 && (primary.ProviderKind != fb.ProviderKind || (primary.ProviderKind == llmclient.ProviderKindOpenAICompatible && primary.ProfileID != fb.ProfileID))) {
-			continue
-		}
+	for _, fb := range candidates[1:] {
 		if r.sink != nil {
 			_ = r.sink.Emit(ctx, TraceEvent{
 				RunID: r.runID, TurnIndex: turnIndex, Kind: TraceRouteFallback, Timestamp: time.Now().UTC(), Model: fb.CanonicalModel, ProviderKind: fb.ProviderKind,
