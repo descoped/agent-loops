@@ -21,24 +21,24 @@ const (
 
 // LoopConfig configures a bounded append-only agent loop.
 type LoopConfig struct {
-	Name           string
-	Router         *Router
-	SingleProvider llmclient.LlmProvider
-	TurnSelector   TurnSelector
-	Tools          []Tool
-	ArtifactSchema *ArtifactSchema
-	Budget         Budget
-	KillSwitch     KillSwitch
-	TraceSink      TraceSink
-	TraceRequired  bool
-	Compactor      ContextCompactor
+	Name                string
+	Router              *Router
+	SingleProvider      llmclient.LlmProvider
+	TurnSelector        TurnSelector
+	Tools               []Tool
+	ArtifactSchema      *ArtifactSchema
+	Budget              Budget
+	KillSwitch          KillSwitch
+	TraceSink           TraceSink
+	TraceRequired       bool
+	Compactor           ContextCompactor
+	AcceptUntrustedExec bool
+	OnChunk             func(ctx context.Context, runID string, turnIndex int, chunk llmclient.StreamingChunk)
 }
 
 // RunLoop executes a bounded append-only tool/finalize loop and returns a RunResult.
 func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = cmp.Or(ctx, context.Background())
 	fail := func(r StopReason, err error) RunResult { res.StopReason, res.Err = r, err; return res }
 	res.RunID = req.RunID
 	toolMap, sysMsg, convMsgs, err := prepareLoop(cfg, req)
@@ -47,24 +47,12 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 	}
 	shared, isShared := SharedRunFromContext(ctx)
 	tracker := cmp.Or(shared.Tracker, NewBudgetTracker(cfg.Budget))
-	runID, threadID, sink, ks, isChecker, gctx := cmp.Or(shared.RunID, req.RunID), cmp.Or(shared.ThreadID, req.ThreadID), cfg.TraceSink, cfg.KillSwitch, shared.IsChecker, ctx
-	if shared.TraceSink != nil {
-		sink = shared.TraceSink
-	}
-	if shared.KillSwitch != nil {
-		ks = shared.KillSwitch
-	}
+	runID, threadID, sink, ks, isChecker, gctx := cmp.Or(shared.RunID, req.RunID), cmp.Or(shared.ThreadID, req.ThreadID), cmp.Or(shared.TraceSink, cfg.TraceSink), cmp.Or(shared.KillSwitch, cfg.KillSwitch), shared.IsChecker, ctx
 	var stopGuard func()
 	if !isShared {
 		gctx, _, stopGuard = StartGuard(ctx, cfg.Budget, ks)
 	}
-	emitWith := func(emitCtx context.Context, ev TraceEvent) {
-		if sink != nil {
-			ev.RunID, ev.ThreadID, ev.Timestamp = runID, threadID, time.Now().UTC()
-			_ = sink.Emit(emitCtx, ev)
-		}
-	}
-	emit := func(ev TraceEvent) { emitWith(gctx, ev) }
+	emit := func(ev TraceEvent) { emitTrace(gctx, sink, runID, threadID, ev) }
 	if !isShared {
 		emit(TraceEvent{Kind: TraceRunStart, Message: cfg.Name})
 	}
@@ -86,33 +74,11 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			res.TraceDropped = cfg.Router.TraceDropped()
 		}
 		if !isShared {
-			endCtx, endCancel := context.WithTimeout(context.WithoutCancel(gctx), 5*time.Second)
-			u := res.Usage
-			emitWith(endCtx, TraceEvent{Kind: TraceRunEnd, StopReason: res.StopReason, Usage: &u})
-			endCancel()
-			stopGuard()
-			if ferr := FlushTrace(ctx, sink); ferr != nil && cfg.TraceRequired && res.StopReason == StopCompleted {
-				res.StopReason, res.Err = StopError, fmt.Errorf("flush trace: %w", ferr)
-			}
+			finishTraceRun(ctx, gctx, sink, runID, threadID, stopGuard, cfg.TraceRequired, &res)
 		}
 	}()
 
-	stopOrErr := func() StopReason {
-		if r, ok := StopReasonFromContext(gctx); ok {
-			return r
-		}
-		return StopError
-	}
-	checkLive := func(turn int) (StopReason, error, bool) {
-		if r, ok := StopReasonFromContext(gctx); ok {
-			return r, context.Cause(gctx), true
-		}
-		if st, halted := CheckKillSwitch(gctx, ks); halted {
-			emit(TraceEvent{TurnIndex: turn, Kind: TraceKillSwitch, StopReason: StopKillSwitched, Message: st.Reason})
-			return StopKillSwitched, fmt.Errorf("%w: %s", ErrKilled, st.Reason), true
-		}
-		return "", nil, false
-	}
+	stopOrErr := func() StopReason { r, _ := StopReasonFromContext(gctx); return cmp.Or(r, StopError) }
 	phase := TurnPhaseInitial
 	if isChecker {
 		phase = TurnPhaseChecker
@@ -122,7 +88,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 	opaqueEntry := hasOpaqueBlocks(req.Messages)
 
 	for turn := 0; ; turn++ {
-		if r, err, stopped := checkLive(turn); stopped {
+		if r, err, stopped := checkRunLive(gctx, ks, sink, runID, threadID, turn); stopped {
 			return fail(r, err)
 		}
 		if r, ok := tracker.CheckTurn(isChecker); !ok {
@@ -194,6 +160,14 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			if rc, ok := cfg.Router.RoleConfig(target.ModelOrAlias); ok {
 				target.MaxTokens = cmp.Or(target.MaxTokens, rc.MaxTokens)
 				target.ReasoningEffort = cmp.Or(target.ReasoningEffort, rc.ReasoningEffort)
+				target.Stream = target.Stream || rc.Stream
+			}
+		}
+		if target.Stream {
+			for _, c := range candidates {
+				if !c.Provider.CapabilitiesFor(c.CanonicalModel).Has(llmclient.CapabilityStreaming) {
+					return fail(StopError, fmt.Errorf("stream target %q lacks streaming capability", c.CanonicalModel))
+				}
 			}
 		}
 		if target.MaxTokens == 0 {
@@ -217,12 +191,16 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			ToolChoice: target.ToolChoice, ResponseFormat: target.ResponseFormat, Sampling: target.Sampling, Reasoning: reasoning, PromptCaching: target.PromptCaching,
 		}
 		emit(TraceEvent{TurnIndex: turn, Kind: TraceTurnStart, Model: route.CanonicalModel, ProviderKind: route.ProviderKind})
+		var chunkCb func(llmclient.StreamingChunk)
+		if target.Stream && cfg.OnChunk != nil {
+			chunkCb = func(c llmclient.StreamingChunk) { cfg.OnChunk(gctx, runID, turn, c) }
+		}
 		var resp *llmclient.LlmResponse
 		used := route
 		if cfg.Router != nil {
-			resp, used, err = cfg.Router.dispatchCandidates(gctx, candidates, llmReq, turn)
+			resp, used, err = cfg.Router.dispatchCandidates(gctx, candidates, llmReq, turn, target.Stream, chunkCb)
 		} else {
-			resp, err = cfg.SingleProvider.Dispatch(gctx, llmReq)
+			resp, _, err = dispatchOne(gctx, cfg.SingleProvider, llmReq, target.Stream, chunkCb)
 		}
 		if err != nil {
 			return fail(stopOrErr(), err)
@@ -275,7 +253,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			}
 			results, errs := make([]llmclient.ToolResultBlock, 0, len(uses)), 0
 			for _, call := range uses {
-				if r, err, stopped := checkLive(turn); stopped {
+				if r, err, stopped := checkRunLive(gctx, ks, sink, runID, threadID, turn); stopped {
 					return fail(r, err)
 				}
 				if coerceTool != "" && call.Name == coerceTool {
@@ -374,6 +352,9 @@ func prepareLoop(cfg LoopConfig, req RunRequest) (map[string]Tool, *llmclient.Me
 			return nil, nil, nil, fmt.Errorf("duplicate tool name %q", name)
 		}
 		tools[name] = t
+	}
+	if err := checkUntrustedExec(cfg.Tools, cfg.AcceptUntrustedExec); err != nil {
+		return nil, nil, nil, err
 	}
 	var sys *llmclient.Message
 	conv := slices.Clone(req.Messages)
@@ -514,4 +495,44 @@ func truncateToolOutput(s string, maxBytes int) string {
 		cut--
 	}
 	return s[:cut] + truncatedMarker
+}
+
+func checkUntrustedExec(tools []Tool, accept bool) error {
+	var u Access
+	for _, t := range tools {
+		u |= t.Access()
+	}
+	if !accept && u&AccessUntrustedInput != 0 && u&(AccessWrite|AccessExec) != 0 && u&AccessEgress != 0 {
+		return errors.New("combining untrusted input, write/exec, and egress tools requires AcceptUntrustedExec inside an isolated runtime boundary")
+	}
+	return nil
+}
+
+func emitTrace(ctx context.Context, sink TraceSink, runID, threadID string, ev TraceEvent) {
+	if sink != nil {
+		ev.RunID, ev.ThreadID, ev.Timestamp = runID, threadID, time.Now().UTC()
+		_ = sink.Emit(ctx, ev)
+	}
+}
+
+func checkRunLive(ctx context.Context, ks KillSwitch, sink TraceSink, runID, threadID string, turn int) (StopReason, error, bool) {
+	if r, ok := StopReasonFromContext(ctx); ok {
+		return r, context.Cause(ctx), true
+	}
+	if st, halted := CheckKillSwitch(ctx, ks); halted {
+		emitTrace(ctx, sink, runID, threadID, TraceEvent{TurnIndex: turn, Kind: TraceKillSwitch, StopReason: StopKillSwitched, Message: st.Reason})
+		return StopKillSwitched, fmt.Errorf("%w: %s", ErrKilled, st.Reason), true
+	}
+	return "", nil, false
+}
+
+func finishTraceRun(ctx, gctx context.Context, sink TraceSink, runID, threadID string, stopGuard func(), traceRequired bool, res *RunResult) {
+	endCtx, endCancel := context.WithTimeout(context.WithoutCancel(gctx), 5*time.Second)
+	u := res.Usage
+	emitTrace(endCtx, sink, runID, threadID, TraceEvent{Kind: TraceRunEnd, StopReason: res.StopReason, Usage: &u})
+	endCancel()
+	stopGuard()
+	if ferr := FlushTrace(ctx, sink); ferr != nil && traceRequired && (res.StopReason == StopCompleted || res.StopReason == StopNeedsApproval) {
+		res.StopReason, res.Err = StopError, fmt.Errorf("flush trace: %w", ferr)
+	}
 }

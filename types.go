@@ -276,6 +276,8 @@ type TurnTarget struct {
 	ToolChoice      llmclient.ToolChoice
 	ResponseFormat  llmclient.ResponseFormat
 	PromptCaching   bool
+	// Stream enables streaming for this turn; setting either RoleConfig.Stream or TurnTarget.Stream enables streaming.
+	Stream bool
 }
 
 type RunRequest struct {

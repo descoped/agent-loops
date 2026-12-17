@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -671,4 +672,252 @@ func TestRouterObserverOverflowDropsWithoutBlocking(t *testing.T) {
 	if err := r.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
+}
+
+func writeSSE(w http.ResponseWriter, events ...string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	for _, ev := range events {
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", ev)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+}
+
+func TestRouterStreamingStartupValidationAndNegativeProfileOptions(t *testing.T) {
+	p1 := mustProfile(t, llmclient.ProviderProfileParams{ID: "p1", Kind: llmclient.ProviderKindOpenAI, Serves: []string{"m1"}})
+	p2 := mustProfile(t, llmclient.ProviderProfileParams{ID: "p2", Kind: llmclient.ProviderKindAnthropic, Serves: []string{"m2"}})
+	catalog := []llmclient.ModelSpec{
+		{Provider: "openai", ID: "m1", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityStreaming)},
+		{Provider: "anthropic", ID: "m2", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+	}
+
+	t.Run("primary lacking streaming fails closed at startup", func(t *testing.T) {
+		cfg := agentloops.RouterConfig{
+			Profiles: []*llmclient.ProviderProfile{p1},
+			Catalog:  catalog,
+			Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "m1", Stream: true}},
+		}
+		_, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{
+			"p1": newStubProvider("p1", llmclient.ProviderKindOpenAI, llmclient.CapabilityBasicCompletion),
+		}, nil, "r")
+		if err == nil || !strings.Contains(err.Error(), "streaming") {
+			t.Fatalf("expected streaming capability error, got %v", err)
+		}
+	})
+
+	t.Run("fallback lacking streaming fails closed at startup", func(t *testing.T) {
+		cfg := agentloops.RouterConfig{
+			Profiles: []*llmclient.ProviderProfile{p1, p2},
+			Catalog:  catalog,
+			Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "m1", Fallback: []string{"m2"}, Stream: true}},
+		}
+		_, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{
+			"p1": newStubProvider("p1", llmclient.ProviderKindOpenAI, llmclient.CapabilityBasicCompletion, llmclient.CapabilityStreaming),
+			"p2": newStubProvider("p2", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion),
+		}, nil, "r")
+		if err == nil || !strings.Contains(err.Error(), "streaming") {
+			t.Fatalf("expected fallback streaming capability error, got %v", err)
+		}
+	})
+
+	t.Run("ReplayProvider fails closed at startup when role sets stream true", func(t *testing.T) {
+		replay := llmclient.NewReplayProvider(llmclient.ProviderKindOpenAI, llmclient.LlmCassette{
+			Scenario:     "no-stream",
+			Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion),
+		})
+		cfg := agentloops.RouterConfig{
+			Profiles: []*llmclient.ProviderProfile{p1},
+			Catalog:  catalog,
+			Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "m1", Stream: true}},
+		}
+		if _, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{"p1": replay}, nil, "r"); err == nil {
+			t.Fatal("expected ReplayProvider with role.Stream=true to fail closed at startup")
+		}
+	})
+
+	t.Run("negative ProfileClientConfig durations rejected", func(t *testing.T) {
+		cases := []agentloops.ProfileClientConfig{
+			{UnaryDeadline: agentloops.Duration(-time.Second)},
+			{AwaitingResponse: agentloops.Duration(-time.Millisecond)},
+			{StreamIdle: agentloops.Duration(-time.Millisecond)},
+		}
+		for _, po := range cases {
+			cfg := agentloops.RouterConfig{
+				Profiles:       []*llmclient.ProviderProfile{p1},
+				ProfileOptions: map[string]agentloops.ProfileClientConfig{"p1": po},
+				Catalog:        catalog,
+				Roles:          map[string]agentloops.RoleConfig{"worker": {Target: "m1"}},
+			}
+			if _, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{
+				"p1": newStubProvider("p1", llmclient.ProviderKindOpenAI),
+			}, nil, "r"); err == nil {
+				t.Fatalf("expected error for negative profile options %+v", po)
+			}
+		}
+	})
+}
+
+func TestRouterStreamingFailoverPreVsPostChunk(t *testing.T) {
+	newFallbackServer := func(hits *atomic.Int32) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			writeSSE(w,
+				`{"id":"fb-1","model":"m2","choices":[{"index":0,"delta":{"role":"assistant","content":"from "}}]}`,
+				`{"id":"fb-1","model":"m2","choices":[{"index":0,"delta":{"content":"fallback"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":4,"total_tokens":15}}`,
+				`[DONE]`,
+			)
+		}))
+	}
+
+	buildRouter := func(t *testing.T, primaryURL, fallbackURL string, primaryOpts agentloops.ProfileClientConfig, sink agentloops.TraceSink) *agentloops.Router {
+		t.Helper()
+		p1 := mustProfile(t, llmclient.ProviderProfileParams{ID: "p1", Kind: llmclient.ProviderKindOpenAICompatible, BaseURL: strPtr(primaryURL), Serves: []string{"m1"}})
+		p2 := mustProfile(t, llmclient.ProviderProfileParams{ID: "p2", Kind: llmclient.ProviderKindOpenAICompatible, BaseURL: strPtr(fallbackURL), Serves: []string{"m2"}})
+		cfg := agentloops.RouterConfig{
+			Profiles:       []*llmclient.ProviderProfile{p1, p2},
+			ProfileOptions: map[string]agentloops.ProfileClientConfig{"p1": primaryOpts},
+			Catalog: []llmclient.ModelSpec{
+				{Provider: "openai", ID: "m1", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityStreaming)},
+				{Provider: "openai", ID: "m2", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityStreaming)},
+			},
+			Roles: map[string]agentloops.RoleConfig{
+				"worker": {Target: "m1", Fallback: []string{"m2"}, MaxTokens: 128, Stream: true},
+			},
+		}
+		r, err := agentloops.NewRouter(cfg, nil, sink, "run-stream-fo")
+		if err != nil {
+			t.Fatalf("NewRouter: %v", err)
+		}
+		return r
+	}
+
+	t.Run("pre-first-chunk 429 fails over cleanly", func(t *testing.T) {
+		primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "0")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"rate limited","type":"rate_limit_error"}}`))
+		}))
+		defer primarySrv.Close()
+
+		var fbHits atomic.Int32
+		fbSrv := newFallbackServer(&fbHits)
+		defer fbSrv.Close()
+
+		sink := &memTraceSink{}
+		r := buildRouter(t, primarySrv.URL, fbSrv.URL, agentloops.ProfileClientConfig{}, sink)
+		defer func() { _ = r.Close() }()
+
+		var texts []string
+		resp, _, err := r.DispatchRoleStream(context.Background(), "worker", llmclient.LlmRequest{
+			Messages: []llmclient.Message{llmclient.UserMessage("hi")}, MaxTokens: 64,
+		}, 0, func(c llmclient.StreamingChunk) {
+			if td, ok := c.(llmclient.TextDeltaChunk); ok {
+				texts = append(texts, td.Text)
+			}
+		})
+		if err != nil {
+			t.Fatalf("expected failover to succeed, got err=%v", err)
+		}
+		if resp.Text() != "from fallback" || strings.Join(texts, "") != "from fallback" {
+			t.Fatalf("unexpected streamed fallback output: resp=%q chunks=%v", resp.Text(), texts)
+		}
+		if fbHits.Load() != 1 {
+			t.Fatalf("expected 1 fallback call, got %d", fbHits.Load())
+		}
+		var sawFallback bool
+		for _, ev := range sink.snapshot() {
+			if ev.Kind == agentloops.TraceRouteFallback {
+				sawFallback = true
+			}
+		}
+		if !sawFallback {
+			t.Fatal("expected TraceRouteFallback event")
+		}
+	})
+
+	t.Run("pre-first-chunk transient 503 and AwaitingResponse timeout fail over", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			opts    agentloops.ProfileClientConfig
+			handler http.HandlerFunc
+		}{
+			{
+				name: "503 transient",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"error":{"message":"unavailable","type":"server_error"}}`))
+				},
+			},
+			{
+				name: "AwaitingResponse timeout",
+				opts: agentloops.ProfileClientConfig{AwaitingResponse: agentloops.Duration(30 * time.Millisecond)},
+				handler: func(w http.ResponseWriter, r *http.Request) {
+					select {
+					case <-r.Context().Done():
+					case <-time.After(500 * time.Millisecond):
+						w.WriteHeader(http.StatusOK)
+					}
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				primarySrv := httptest.NewServer(tc.handler)
+				defer primarySrv.Close()
+				var fbHits atomic.Int32
+				fbSrv := newFallbackServer(&fbHits)
+				defer fbSrv.Close()
+
+				r := buildRouter(t, primarySrv.URL, fbSrv.URL, tc.opts, nil)
+				defer func() { _ = r.Close() }()
+
+				resp, _, err := r.DispatchRoleStream(context.Background(), "worker", llmclient.LlmRequest{
+					Messages: []llmclient.Message{llmclient.UserMessage("hi")}, MaxTokens: 64,
+				}, 0, nil)
+				if err != nil || resp.Text() != "from fallback" || fbHits.Load() != 1 {
+					t.Fatalf("expected failover on %s, got resp=%v err=%v fbHits=%d", tc.name, resp, err, fbHits.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("post-chunk mid-stream error never fails over", func(t *testing.T) {
+		primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeSSE(w,
+				`{"id":"p-1","model":"m1","choices":[{"index":0,"delta":{"role":"assistant","content":"partial"}}]}`,
+				`{"error":{"message":"upstream reset","type":"server_error","code":503}}`,
+			)
+		}))
+		defer primarySrv.Close()
+
+		var fbHits atomic.Int32
+		fbSrv := newFallbackServer(&fbHits)
+		defer fbSrv.Close()
+
+		r := buildRouter(t, primarySrv.URL, fbSrv.URL, agentloops.ProfileClientConfig{}, nil)
+		defer func() { _ = r.Close() }()
+
+		var gotText string
+		_, _, err := r.DispatchRoleStream(context.Background(), "worker", llmclient.LlmRequest{
+			Messages: []llmclient.Message{llmclient.UserMessage("hi")}, MaxTokens: 64,
+		}, 0, func(c llmclient.StreamingChunk) {
+			if td, ok := c.(llmclient.TextDeltaChunk); ok {
+				gotText += td.Text
+			}
+		})
+		if err == nil {
+			t.Fatal("expected mid-stream error")
+		}
+		if gotText != "partial" {
+			t.Fatalf("expected partial chunk before error, got %q", gotText)
+		}
+		if fbHits.Load() != 0 {
+			t.Fatalf("fallback MUST NOT be called after first chunk emitted, got %d hits", fbHits.Load())
+		}
+	})
 }

@@ -2,6 +2,7 @@ package agentloops
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,7 +25,9 @@ type RouterConfig struct {
 }
 
 type ProfileClientConfig struct {
-	UnaryDeadline Duration `json:"unary_deadline,omitempty"`
+	UnaryDeadline    Duration `json:"unary_deadline,omitempty"`
+	AwaitingResponse Duration `json:"awaiting_response,omitempty"`
+	StreamIdle       Duration `json:"stream_idle,omitempty"`
 }
 
 type RoleConfig struct {
@@ -33,20 +36,18 @@ type RoleConfig struct {
 	MaxTokens       uint32                    `json:"max_tokens,omitempty"`
 	ReasoningEffort llmclient.ReasoningEffort `json:"reasoning_effort,omitempty"`
 	RequireToolUse  bool                      `json:"require_tool_use,omitempty"`
+	Stream          bool                      `json:"stream,omitempty"`
 }
 
 func (c RouterConfig) DistinctCheckerEnabled() bool {
 	return c.RequireDistinctChecker == nil || *c.RequireDistinctChecker
 }
 
-func (c RouterConfig) EffectiveMakerRole() string   { return nonEmpty(c.MakerRole, "maker") }
-func (c RouterConfig) EffectiveCheckerRole() string { return nonEmpty(c.CheckerRole, "checker") }
-
-func nonEmpty(v, fallback string) string {
-	if s := strings.TrimSpace(v); s != "" {
-		return s
-	}
-	return fallback
+func (c RouterConfig) EffectiveMakerRole() string {
+	return cmp.Or(strings.TrimSpace(c.MakerRole), "maker")
+}
+func (c RouterConfig) EffectiveCheckerRole() string {
+	return cmp.Or(strings.TrimSpace(c.CheckerRole), "checker")
 }
 
 type LoopData struct {
@@ -92,15 +93,9 @@ func (s TurnSchedule) SelectTurn(_ context.Context, tc TurnContext) (TurnTarget,
 			(r.Phase != "" && tc.Phase != r.Phase) {
 			continue
 		}
-		if r.ModelOrAlias != "" {
-			t.ModelOrAlias = r.ModelOrAlias
-		}
-		if r.MaxTokens > 0 {
-			t.MaxTokens = r.MaxTokens
-		}
-		if r.ReasoningEffort != "" {
-			t.ReasoningEffort = r.ReasoningEffort
-		}
+		t.ModelOrAlias = cmp.Or(r.ModelOrAlias, t.ModelOrAlias)
+		t.MaxTokens = cmp.Or(r.MaxTokens, t.MaxTokens)
+		t.ReasoningEffort = cmp.Or(r.ReasoningEffort, t.ReasoningEffort)
 		if r.PromptCaching != nil {
 			t.PromptCaching = *r.PromptCaching
 		}
@@ -147,10 +142,7 @@ func decodeStrictJSON(r io.Reader, dst any) error {
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return errors.New("decode json: unexpected trailing data")
-		}
-		return fmt.Errorf("decode json trailing data: %w", err)
+		return fmt.Errorf("decode json trailing data: %w", cmp.Or(err, errors.New("unexpected trailing data")))
 	}
 	return nil
 }
@@ -169,9 +161,12 @@ func validateRouterConfig(cfg RouterConfig) error {
 		}
 		seen[p.ID()] = struct{}{}
 	}
-	for id := range cfg.ProfileOptions {
+	for id, po := range cfg.ProfileOptions {
 		if _, ok := seen[id]; !ok {
 			return fmt.Errorf("profile_options references unknown profile id %q", id)
+		}
+		if po.UnaryDeadline < 0 || po.AwaitingResponse < 0 || po.StreamIdle < 0 {
+			return fmt.Errorf("profile_options %q durations must not be negative", id)
 		}
 	}
 	for name, role := range cfg.Roles {

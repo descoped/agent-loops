@@ -1,6 +1,7 @@
 package agentloops
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -51,7 +52,10 @@ func NewRouter(cfg RouterConfig, creds map[string]*llmclient.ProviderCredential,
 			return nil, fmt.Errorf("missing credential for profile %q", p.ID())
 		}
 		opts := llmclient.DefaultClientOptions()
-		opts.UnaryDeadline = cfg.ProfileOptions[p.ID()].UnaryDeadline.Std()
+		po := cfg.ProfileOptions[p.ID()]
+		opts.UnaryDeadline = cmp.Or(po.UnaryDeadline.Std(), opts.UnaryDeadline)
+		opts.AwaitingResponse = cmp.Or(po.AwaitingResponse.Std(), opts.AwaitingResponse)
+		opts.StreamIdle = cmp.Or(po.StreamIdle.Std(), opts.StreamIdle)
 		if r.obs != nil {
 			opts.Observer = r.obs
 		}
@@ -111,8 +115,12 @@ func (r *Router) validateStartup() error {
 			if res.Spec.MaxOutput > 0 && role.MaxTokens > 0 && uint64(role.MaxTokens) > res.Spec.MaxOutput {
 				return fmt.Errorf("role %q max_tokens %d exceeds target %q max_output %d", name, role.MaxTokens, target, res.Spec.MaxOutput)
 			}
-			if role.RequireToolUse && !res.Provider.CapabilitiesFor(res.CanonicalModel).Has(llmclient.CapabilityToolUse) {
+			caps := res.Provider.CapabilitiesFor(res.CanonicalModel)
+			if role.RequireToolUse && !caps.Has(llmclient.CapabilityToolUse) {
 				return fmt.Errorf("role %q target %q lacks tool_use capability", name, target)
+			}
+			if role.Stream && !caps.Has(llmclient.CapabilityStreaming) {
+				return fmt.Errorf("role %q target %q lacks streaming capability", name, target)
 			}
 			roleModels[name] = append(roleModels[name], res.CanonicalModel)
 		}
@@ -213,50 +221,70 @@ func (r *Router) DistinctCheckerEnabled() bool { return r.cfg.DistinctCheckerEna
 
 // DispatchRole dispatches req to role (or direct model/alias) with bounded failover.
 func (r *Router) DispatchRole(ctx context.Context, role string, req llmclient.LlmRequest, turnIndex int) (*llmclient.LlmResponse, llmclient.ProviderKind, error) {
+	return r.dispatchRole(ctx, role, req, turnIndex, false, nil)
+}
+
+// DispatchRoleStream streams req to role (or direct model/alias) with pre-first-chunk failover.
+func (r *Router) DispatchRoleStream(ctx context.Context, role string, req llmclient.LlmRequest, turnIndex int, onChunk func(llmclient.StreamingChunk)) (*llmclient.LlmResponse, llmclient.ProviderKind, error) {
+	return r.dispatchRole(ctx, role, req, turnIndex, true, onChunk)
+}
+
+func (r *Router) dispatchRole(ctx context.Context, role string, req llmclient.LlmRequest, turnIndex int, stream bool, onChunk func(llmclient.StreamingChunk)) (*llmclient.LlmResponse, llmclient.ProviderKind, error) {
 	candidates, err := r.resolveCandidates(role, "", "")
 	if err != nil {
 		return nil, "", err
 	}
 	if turnIndex > 0 && len(candidates) > 1 {
 		primary := candidates[0]
-		filtered := []ResolvedRoute{primary}
-		for _, fb := range candidates[1:] {
-			if sameFamily(fb, primary.ProviderKind, primary.ProfileID) {
-				filtered = append(filtered, fb)
-			}
-		}
-		candidates = filtered
+		candidates = slices.DeleteFunc(candidates, func(fb ResolvedRoute) bool {
+			return !sameFamily(fb, primary.ProviderKind, primary.ProfileID)
+		})
 	}
-	resp, route, err := r.dispatchCandidates(ctx, candidates, req, turnIndex)
+	resp, route, err := r.dispatchCandidates(ctx, candidates, req, turnIndex, stream, onChunk)
 	return resp, route.ProviderKind, err
 }
 
-func (r *Router) dispatchCandidates(ctx context.Context, candidates []ResolvedRoute, req llmclient.LlmRequest, turnIndex int) (*llmclient.LlmResponse, ResolvedRoute, error) {
-	primary := candidates[0]
-	req.Model = primary.CanonicalModel
-	resp, err := primary.Provider.Dispatch(ctx, req)
-	kind, ok := failoverKind(err)
-	if err == nil || !ok || len(candidates) == 1 {
-		return resp, primary, err
-	}
-	prev, lastErr := primary, err
-	for _, fb := range candidates[1:] {
-		if r.sink != nil {
+func (r *Router) dispatchCandidates(ctx context.Context, candidates []ResolvedRoute, req llmclient.LlmRequest, turnIndex int, stream bool, onChunk func(llmclient.StreamingChunk)) (*llmclient.LlmResponse, ResolvedRoute, error) {
+	var prev ResolvedRoute
+	var lastErr error
+	for i, c := range candidates {
+		if i > 0 && r.sink != nil {
+			kind, _ := failoverKind(lastErr)
 			_ = r.sink.Emit(ctx, TraceEvent{
-				RunID: r.runID, TurnIndex: turnIndex, Kind: TraceRouteFallback, Timestamp: time.Now().UTC(), Model: fb.CanonicalModel, ProviderKind: fb.ProviderKind,
-				Details: map[string]any{"from_model": prev.CanonicalModel, "from_profile": prev.ProfileID, "to_model": fb.CanonicalModel, "to_profile": fb.ProfileID, "error_kind": string(kind)},
+				RunID: r.runID, TurnIndex: turnIndex, Kind: TraceRouteFallback, Timestamp: time.Now().UTC(), Model: c.CanonicalModel, ProviderKind: c.ProviderKind,
+				Details: map[string]any{"from_model": prev.CanonicalModel, "from_profile": prev.ProfileID, "to_model": c.CanonicalModel, "to_profile": c.ProfileID, "error_kind": string(kind)},
 			})
 		}
-		req.Model = fb.CanonicalModel
-		if resp, err = fb.Provider.Dispatch(ctx, req); err == nil {
-			return resp, fb, nil
+		req.Model = c.CanonicalModel
+		resp, emitted, err := dispatchOne(ctx, c.Provider, req, stream, onChunk)
+		if err == nil {
+			return resp, c, nil
 		}
-		prev, lastErr = fb, err
-		if kind, ok = failoverKind(err); !ok {
-			return nil, fb, err
+		prev, lastErr = c, err
+		if _, ok := failoverKind(err); emitted || !ok {
+			return nil, c, err
 		}
 	}
 	return nil, prev, lastErr
+}
+
+func dispatchOne(ctx context.Context, prov llmclient.LlmProvider, req llmclient.LlmRequest, stream bool, onChunk func(llmclient.StreamingChunk)) (*llmclient.LlmResponse, bool, error) {
+	if !stream {
+		resp, err := prov.Dispatch(ctx, req)
+		return resp, false, err
+	}
+	cs, err := prov.DispatchStream(ctx, req)
+	if err != nil {
+		return nil, false, err
+	}
+	emitted := false
+	resp, err := llmclient.CollectStream(cs, func(chunk llmclient.StreamingChunk) {
+		emitted = true
+		if onChunk != nil {
+			onChunk(chunk)
+		}
+	})
+	return resp, emitted, err
 }
 
 func failoverKind(err error) (llmclient.LlmProviderErrorKind, bool) {
@@ -293,9 +321,7 @@ func (r *Router) Close() error {
 			errs = append(errs, p.Close())
 		}
 		for _, c := range r.creds {
-			if c != nil {
-				errs = append(errs, c.Close())
-			}
+			errs = append(errs, c.Close())
 		}
 		r.closeErr = errors.Join(errs...)
 	})

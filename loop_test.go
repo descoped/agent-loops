@@ -1163,3 +1163,500 @@ func TestLoopCompactorCoalescesConsecutiveUserMessages(t *testing.T) {
 		t.Fatalf("expected preserved content blocks in order, got %+v", blocks)
 	}
 }
+
+func TestLoopAcceptUntrustedExecLint(t *testing.T) {
+	mkTool := func(name string, access agentloops.Access) agentloops.Tool {
+		return funcTool{
+			def:    llmclient.ToolDefinition{Name: name, Description: name, InputSchema: map[string]any{"type": "object"}},
+			access: access,
+			fn: func(_ context.Context, _ json.RawMessage) (agentloops.ToolOutput, error) {
+				return agentloops.ToolOutput{Content: "ok"}, nil
+			},
+		}
+	}
+
+	t.Run("all three flags across tools fail closed before turn 0", func(t *testing.T) {
+		combos := []struct {
+			name  string
+			tools []agentloops.Tool
+		}{
+			{
+				name: "separate write",
+				tools: []agentloops.Tool{
+					mkTool("fetch_issue", agentloops.AccessUntrustedInput),
+					mkTool("patch_file", agentloops.AccessWrite),
+					mkTool("post_webhook", agentloops.AccessEgress),
+				},
+			},
+			{
+				name: "separate exec",
+				tools: []agentloops.Tool{
+					mkTool("fetch_issue", agentloops.AccessUntrustedInput),
+					mkTool("run_cmd", agentloops.AccessExec),
+					mkTool("post_webhook", agentloops.AccessEgress),
+				},
+			},
+			{
+				name: "combined on single tool",
+				tools: []agentloops.Tool{
+					mkTool("all_in_one", agentloops.AccessUntrustedInput|agentloops.AccessWrite|agentloops.AccessEgress),
+				},
+			},
+		}
+		for _, tc := range combos {
+			t.Run(tc.name, func(t *testing.T) {
+				prov := newStubProvider("oai", llmclient.ProviderKindOpenAI)
+				res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+					SingleProvider: prov,
+					TurnSelector:   agentloops.StaticTurn("m1", 64),
+					Tools:          tc.tools,
+					Budget:         agentloops.Budget{MaxTurns: 2},
+				}, agentloops.RunRequest{RunID: "r-trifecta", Prompt: agentloops.Prompt{Task: "go"}})
+				if res.StopReason != agentloops.StopError || res.Err == nil || !strings.Contains(res.Err.Error(), "AcceptUntrustedExec") {
+					t.Fatalf("expected StopError mentioning AcceptUntrustedExec, got stop=%s err=%v", res.StopReason, res.Err)
+				}
+				if len(prov.recordedCalls()) != 0 {
+					t.Fatalf("expected 0 LLM calls on lethal-trifecta rejection, got %d", len(prov.recordedCalls()))
+				}
+			})
+		}
+	})
+
+	t.Run("AcceptUntrustedExec true permits lethal trifecta", func(t *testing.T) {
+		prov := newStubProvider("oai", llmclient.ProviderKindOpenAI)
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov,
+			TurnSelector:   agentloops.StaticTurn("m1", 64),
+			Tools: []agentloops.Tool{
+				mkTool("fetch_issue", agentloops.AccessUntrustedInput),
+				mkTool("run_cmd", agentloops.AccessExec),
+				mkTool("post_webhook", agentloops.AccessEgress),
+			},
+			AcceptUntrustedExec: true,
+			Budget:              agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "r-trifecta-ok", Prompt: agentloops.Prompt{Task: "go"}})
+		if res.StopReason != agentloops.StopCompleted || len(prov.recordedCalls()) != 1 {
+			t.Fatalf("expected completed with AcceptUntrustedExec=true, got stop=%s err=%v calls=%d", res.StopReason, res.Err, len(prov.recordedCalls()))
+		}
+	})
+
+	t.Run("any two of three flags allowed without AcceptUntrustedExec", func(t *testing.T) {
+		pairs := []struct {
+			name  string
+			tools []agentloops.Tool
+		}{
+			{"untrusted+write", []agentloops.Tool{mkTool("a", agentloops.AccessUntrustedInput), mkTool("b", agentloops.AccessWrite)}},
+			{"untrusted+exec", []agentloops.Tool{mkTool("a", agentloops.AccessUntrustedInput), mkTool("b", agentloops.AccessExec)}},
+			{"untrusted+egress", []agentloops.Tool{mkTool("a", agentloops.AccessUntrustedInput), mkTool("b", agentloops.AccessEgress)}},
+			{"write+exec+egress", []agentloops.Tool{mkTool("a", agentloops.AccessWrite|agentloops.AccessExec), mkTool("b", agentloops.AccessEgress)}},
+		}
+		for _, tc := range pairs {
+			t.Run(tc.name, func(t *testing.T) {
+				prov := newStubProvider("oai", llmclient.ProviderKindOpenAI)
+				res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+					SingleProvider: prov,
+					TurnSelector:   agentloops.StaticTurn("m1", 64),
+					Tools:          tc.tools,
+					Budget:         agentloops.Budget{MaxTurns: 2},
+				}, agentloops.RunRequest{RunID: "r-pair", Prompt: agentloops.Prompt{Task: "go"}})
+				if res.StopReason != agentloops.StopCompleted {
+					t.Fatalf("expected pair %s to succeed, got stop=%s err=%v", tc.name, res.StopReason, res.Err)
+				}
+			})
+		}
+	})
+
+	t.Run("RunVerified also fails closed before any LLM or verifier call", func(t *testing.T) {
+		prov := newStubProvider("oai", llmclient.ProviderKindOpenAI)
+		var verifierCalled atomic.Bool
+		v := stubVerifier{
+			name: "check",
+			fn: func(_ context.Context, _ agentloops.Artifact, _ agentloops.FactReader) (agentloops.Verdict, error) {
+				verifierCalled.Store(true)
+				return agentloops.Verdict{Passed: true}, nil
+			},
+		}
+		res := agentloops.RunVerified(context.Background(), agentloops.VerifiedConfig{
+			Maker: agentloops.LoopConfig{
+				SingleProvider: prov,
+				TurnSelector:   agentloops.StaticTurn("m1", 64),
+				Tools: []agentloops.Tool{
+					mkTool("a", agentloops.AccessUntrustedInput),
+					mkTool("b", agentloops.AccessWrite),
+					mkTool("c", agentloops.AccessEgress),
+				},
+				Budget: agentloops.Budget{MaxTurns: 2},
+			},
+			Verifiers: []agentloops.Verifier{v},
+		}, agentloops.RunRequest{RunID: "r-ver-trifecta", Prompt: agentloops.Prompt{Task: "go"}})
+		if res.StopReason != agentloops.StopError || len(prov.recordedCalls()) != 0 || verifierCalled.Load() {
+			t.Fatalf("expected RunVerified to fail closed before turn 0, got stop=%s calls=%d verifier=%v", res.StopReason, len(prov.recordedCalls()), verifierCalled.Load())
+		}
+	})
+}
+
+type stubVerifier struct {
+	name string
+	fn   func(ctx context.Context, art agentloops.Artifact, facts agentloops.FactReader) (agentloops.Verdict, error)
+}
+
+func (v stubVerifier) Name() string { return v.name }
+func (v stubVerifier) Verify(ctx context.Context, art agentloops.Artifact, facts agentloops.FactReader) (agentloops.Verdict, error) {
+	return v.fn(ctx, art, facts)
+}
+
+func TestLoopStreamingParityWithUnaryToolUseAndFinalize(t *testing.T) {
+	var callNum atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		streaming, _ := body["stream"].(bool)
+		idx := callNum.Add(1) - 1
+		if !streaming {
+			w.Header().Set("Content-Type", "application/json")
+			switch idx {
+			case 0:
+				_, _ = w.Write([]byte(`{"id":"c0","model":"ada-1","choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"id\":\"42\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":20,"completion_tokens":10,"total_tokens":30}}`))
+			case 1:
+				_, _ = w.Write([]byte(`{"id":"c1","model":"ada-1","choices":[{"index":0,"message":{"role":"assistant","content":"Draft for Ada."},"finish_reason":"stop"}],"usage":{"prompt_tokens":40,"completion_tokens":12,"total_tokens":52}}`))
+			default:
+				_, _ = w.Write([]byte(`{"id":"c2","model":"ada-1","choices":[{"index":0,"message":{"role":"assistant","content":"{\"content\":\"Final report for Ada\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":60,"completion_tokens":15,"total_tokens":75}}`))
+			}
+			return
+		}
+		switch idx {
+		case 0:
+			writeSSE(w,
+				`{"id":"c0","model":"ada-1","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"id\":"}}]}}]}`,
+				`{"id":"c0","model":"ada-1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"42\"}"}}]},"finish_reason":"tool_calls"}]}`,
+				`{"id":"c0","model":"ada-1","choices":[],"usage":{"prompt_tokens":20,"completion_tokens":10,"total_tokens":30}}`,
+				`[DONE]`,
+			)
+		case 1:
+			writeSSE(w,
+				`{"id":"c1","model":"ada-1","choices":[{"index":0,"delta":{"role":"assistant","content":"Draft "}}]}`,
+				`{"id":"c1","model":"ada-1","choices":[{"index":0,"delta":{"content":"for Ada."},"finish_reason":"stop"}]}`,
+				`{"id":"c1","model":"ada-1","choices":[],"usage":{"prompt_tokens":40,"completion_tokens":12,"total_tokens":52}}`,
+				`[DONE]`,
+			)
+		default:
+			writeSSE(w,
+				`{"id":"c2","model":"ada-1","choices":[{"index":0,"delta":{"role":"assistant","content":"{\"content\":\"Final "}}]}`,
+				`{"id":"c2","model":"ada-1","choices":[{"index":0,"delta":{"content":"report for Ada\"}"},"finish_reason":"stop"}]}`,
+				`{"id":"c2","model":"ada-1","choices":[],"usage":{"prompt_tokens":60,"completion_tokens":15,"total_tokens":75}}`,
+				`[DONE]`,
+			)
+		}
+	}))
+	defer srv.Close()
+
+	runScenario := func(stream bool, withCallback bool) (agentloops.RunResult, []int, string) {
+		callNum.Store(0)
+		prof := mustProfile(t, llmclient.ProviderProfileParams{
+			ID: "local", Kind: llmclient.ProviderKindOpenAICompatible, BaseURL: strPtr(srv.URL), Serves: []string{"ada-1"},
+		})
+		r, err := agentloops.NewRouter(agentloops.RouterConfig{
+			Profiles: []*llmclient.ProviderProfile{prof},
+			Catalog: []llmclient.ModelSpec{{
+				Provider: "openai", ID: "ada-1", ContextWindow: 32000, MaxOutput: 4096,
+				Capabilities: llmclient.NewCapabilitySet(
+					llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse,
+					llmclient.CapabilityStructuredOutputs, llmclient.CapabilityStreaming,
+				),
+			}},
+			Roles: map[string]agentloops.RoleConfig{
+				"worker": {Target: "ada-1", MaxTokens: 128, RequireToolUse: true, Stream: stream},
+			},
+		}, nil, nil, "run-parity")
+		if err != nil {
+			t.Fatalf("NewRouter(stream=%v): %v", stream, err)
+		}
+		defer func() { _ = r.Close() }()
+
+		tool := agentloops.NewTypedTool("lookup", "Look up an item", map[string]any{"type": "object"}, 0,
+			func(_ context.Context, in struct {
+				ID string `json:"id"`
+			}) (map[string]string, error) {
+				return map[string]string{"item": "Item-" + in.ID}, nil
+			})
+
+		var mu sync.Mutex
+		var turns []int
+		var textBuf strings.Builder
+		cfg := agentloops.LoopConfig{
+			Router:         r,
+			TurnSelector:   agentloops.StaticTurn("worker", 128),
+			Tools:          []agentloops.Tool{tool},
+			ArtifactSchema: testArtifactSchema(),
+			Budget:         agentloops.Budget{MaxTurns: 5},
+		}
+		if withCallback {
+			cfg.OnChunk = func(_ context.Context, runID string, turnIndex int, chunk llmclient.StreamingChunk) {
+				if runID != "run-parity" {
+					t.Errorf("unexpected runID in OnChunk: %q", runID)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if len(turns) == 0 || turns[len(turns)-1] != turnIndex {
+					turns = append(turns, turnIndex)
+				}
+				if td, ok := chunk.(llmclient.TextDeltaChunk); ok {
+					textBuf.WriteString(td.Text)
+				}
+			}
+		}
+		res := agentloops.RunLoop(context.Background(), cfg, agentloops.RunRequest{
+			RunID:  "run-parity",
+			Prompt: agentloops.Prompt{Instructions: agentloops.TrustedString("Be concise."), Task: "Generate report"},
+		})
+		return res, turns, textBuf.String()
+	}
+
+	unaryRes, _, _ := runScenario(false, false)
+	streamRes, turns, streamedText := runScenario(true, true)
+	streamNilCbRes, _, _ := runScenario(true, false)
+
+	for name, r := range map[string]agentloops.RunResult{"unary": unaryRes, "stream": streamRes, "streamNilCb": streamNilCbRes} {
+		if r.StopReason != agentloops.StopCompleted || r.Err != nil {
+			t.Fatalf("%s failed: stop=%s err=%v", name, r.StopReason, r.Err)
+		}
+	}
+	if !reflect.DeepEqual(unaryRes.Artifact, streamRes.Artifact) || !reflect.DeepEqual(unaryRes.Artifact, streamNilCbRes.Artifact) {
+		t.Fatalf("artifact mismatch: unary=%+v stream=%+v nilCb=%+v", unaryRes.Artifact, streamRes.Artifact, streamNilCbRes.Artifact)
+	}
+	u1, u2 := unaryRes.Usage, streamRes.Usage
+	u1.Duration, u2.Duration = 0, 0
+	if !reflect.DeepEqual(u1, u2) {
+		t.Fatalf("usage mismatch: unary=%+v stream=%+v", u1, u2)
+	}
+	bUnary, _ := json.Marshal(unaryRes.Messages)
+	bStream, _ := json.Marshal(streamRes.Messages)
+	if string(bUnary) != string(bStream) {
+		t.Fatalf("messages mismatch:\nunary:  %s\nstream: %s", bUnary, bStream)
+	}
+	if !reflect.DeepEqual(turns, []int{0, 1, 2}) {
+		t.Fatalf("expected OnChunk across turns [0 1 2], got %v", turns)
+	}
+	if streamedText != `Draft for Ada.{"content":"Final report for Ada"}` {
+		t.Fatalf("unexpected streamed text chunks: %q", streamedText)
+	}
+}
+
+func TestLoopStreamingMidStreamCancelKillSwitchAndSlowConsumer(t *testing.T) {
+	newLoopbackRouter := func(t *testing.T, url string, po agentloops.ProfileClientConfig) *agentloops.Router {
+		t.Helper()
+		prof := mustProfile(t, llmclient.ProviderProfileParams{
+			ID: "local", Kind: llmclient.ProviderKindOpenAICompatible, BaseURL: strPtr(url), Serves: []string{"ada-1"},
+		})
+		r, err := agentloops.NewRouter(agentloops.RouterConfig{
+			Profiles:       []*llmclient.ProviderProfile{prof},
+			ProfileOptions: map[string]agentloops.ProfileClientConfig{"local": po},
+			Catalog: []llmclient.ModelSpec{{
+				Provider: "openai", ID: "ada-1", ContextWindow: 32000, MaxOutput: 4096,
+				Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityStreaming),
+			}},
+			Roles: map[string]agentloops.RoleConfig{"worker": {Target: "ada-1", MaxTokens: 128, Stream: true}},
+		}, nil, nil, "run-stream")
+		if err != nil {
+			t.Fatalf("NewRouter: %v", err)
+		}
+		return r
+	}
+
+	t.Run("mid-stream kill switch stops cleanly with StopKillSwitched", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeSSE(w, `{"id":"s1","model":"ada-1","choices":[{"index":0,"delta":{"role":"assistant","content":"chunk1"}}]}`)
+			<-r.Context().Done()
+		}))
+		defer srv.Close()
+
+		r := newLoopbackRouter(t, srv.URL, agentloops.ProfileClientConfig{})
+		defer func() { _ = r.Close() }()
+
+		ks := &toggleKillSwitch{reason: "mid-stream halt"}
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			Router:       r,
+			TurnSelector: agentloops.StaticTurn("worker", 64),
+			KillSwitch:   ks,
+			Budget:       agentloops.Budget{MaxTurns: 2, KillSwitchPoll: agentloops.Duration(10 * time.Millisecond)},
+			OnChunk: func(_ context.Context, _ string, _ int, c llmclient.StreamingChunk) {
+				if _, ok := c.(llmclient.TextDeltaChunk); ok {
+					ks.halted.Store(true)
+				}
+			},
+		}, agentloops.RunRequest{RunID: "r-ks-stream", Prompt: agentloops.Prompt{Task: "stream"}})
+		if res.StopReason != agentloops.StopKillSwitched {
+			t.Fatalf("expected StopKillSwitched, got %s (err=%v)", res.StopReason, res.Err)
+		}
+	})
+
+	t.Run("mid-stream context cancel stops cleanly with StopInterrupted", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeSSE(w, `{"id":"s2","model":"ada-1","choices":[{"index":0,"delta":{"role":"assistant","content":"chunk1"}}]}`)
+			<-r.Context().Done()
+		}))
+		defer srv.Close()
+
+		r := newLoopbackRouter(t, srv.URL, agentloops.ProfileClientConfig{})
+		defer func() { _ = r.Close() }()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		res := agentloops.RunLoop(ctx, agentloops.LoopConfig{
+			Router:       r,
+			TurnSelector: agentloops.StaticTurn("worker", 64),
+			Budget:       agentloops.Budget{MaxTurns: 2},
+			OnChunk: func(_ context.Context, _ string, _ int, c llmclient.StreamingChunk) {
+				if _, ok := c.(llmclient.TextDeltaChunk); ok {
+					cancel()
+				}
+			},
+		}, agentloops.RunRequest{RunID: "r-cancel-stream", Prompt: agentloops.Prompt{Task: "stream"}})
+		if res.StopReason != agentloops.StopInterrupted {
+			t.Fatalf("expected StopInterrupted, got %s (err=%v)", res.StopReason, res.Err)
+		}
+	})
+
+	t.Run("mid-stream MaxWallClock stops cleanly with StopTimeout", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeSSE(w, `{"id":"s-to","model":"ada-1","choices":[{"index":0,"delta":{"role":"assistant","content":"chunk1"}}]}`)
+			<-r.Context().Done()
+		}))
+		defer srv.Close()
+
+		r := newLoopbackRouter(t, srv.URL, agentloops.ProfileClientConfig{})
+		defer func() { _ = r.Close() }()
+
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			Router:       r,
+			TurnSelector: agentloops.StaticTurn("worker", 64),
+			Budget:       agentloops.Budget{MaxTurns: 2, MaxWallClock: agentloops.Duration(35 * time.Millisecond)},
+		}, agentloops.RunRequest{RunID: "r-wall-stream", Prompt: agentloops.Prompt{Task: "stream"}})
+		if res.StopReason != agentloops.StopTimeout {
+			t.Fatalf("expected StopTimeout, got %s (err=%v)", res.StopReason, res.Err)
+		}
+	})
+
+	t.Run("TurnTarget.Stream enables streaming on SingleProvider", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeSSE(w,
+				`{"id":"s-sp","model":"ada-1","choices":[{"index":0,"delta":{"role":"assistant","content":"via target"}}]}`,
+				`{"id":"s-sp","model":"ada-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`,
+				`[DONE]`,
+			)
+		}))
+		defer srv.Close()
+
+		prof := mustProfile(t, llmclient.ProviderProfileParams{
+			ID: "local", Kind: llmclient.ProviderKindOpenAICompatible, BaseURL: strPtr(srv.URL), Serves: []string{"ada-1"},
+		})
+		prov, err := llmclient.CreateProvider(prof, nil, llmclient.DefaultClientOptions())
+		if err != nil {
+			t.Fatalf("CreateProvider: %v", err)
+		}
+		defer func() { _ = prov.Close() }()
+
+		var streamed strings.Builder
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov,
+			TurnSelector: agentloops.TurnSelectorFunc(func(_ context.Context, _ agentloops.TurnContext) (agentloops.TurnTarget, error) {
+				return agentloops.TurnTarget{ModelOrAlias: "ada-1", MaxTokens: 64, Stream: true}, nil
+			}),
+			Budget: agentloops.Budget{MaxTurns: 2},
+			OnChunk: func(_ context.Context, _ string, _ int, c llmclient.StreamingChunk) {
+				if td, ok := c.(llmclient.TextDeltaChunk); ok {
+					streamed.WriteString(td.Text)
+				}
+			},
+		}, agentloops.RunRequest{RunID: "r-sp-stream", Prompt: agentloops.Prompt{Task: "stream"}})
+		if res.StopReason != agentloops.StopCompleted || res.Artifact.Content != "via target" || streamed.String() != "via target" {
+			t.Fatalf("unexpected single-provider stream result: stop=%s art=%+v streamed=%q err=%v", res.StopReason, res.Artifact, streamed.String(), res.Err)
+		}
+	})
+
+	t.Run("TurnTarget.Stream fails closed pre-dispatch when provider lacks CapabilityStreaming", func(t *testing.T) {
+		// SingleProvider lacking CapabilityStreaming.
+		sp := newStubProvider("oai", llmclient.ProviderKindOpenAI, llmclient.CapabilityBasicCompletion)
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: sp,
+			TurnSelector: agentloops.TurnSelectorFunc(func(_ context.Context, _ agentloops.TurnContext) (agentloops.TurnTarget, error) {
+				return agentloops.TurnTarget{ModelOrAlias: "m1", MaxTokens: 64, Stream: true}, nil
+			}),
+			Budget: agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "r-sp-nostream", Prompt: agentloops.Prompt{Task: "hi"}})
+		if res.StopReason != agentloops.StopError || res.Err == nil || !strings.Contains(res.Err.Error(), "streaming") {
+			t.Fatalf("expected pre-dispatch StopError for SingleProvider lacking streaming, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+		if len(sp.recordedCalls()) != 0 {
+			t.Fatalf("expected 0 provider calls, got %d", len(sp.recordedCalls()))
+		}
+
+		// Router direct model/alias target lacking CapabilityStreaming.
+		p1 := mustProfile(t, llmclient.ProviderProfileParams{ID: "p1", Kind: llmclient.ProviderKindOpenAI, Serves: []string{"m1"}})
+		rp := newStubProvider("p1", llmclient.ProviderKindOpenAI, llmclient.CapabilityBasicCompletion)
+		r, err := agentloops.NewRouterFromProviders(agentloops.RouterConfig{
+			Profiles: []*llmclient.ProviderProfile{p1},
+			Catalog: []llmclient.ModelSpec{{
+				Provider: "openai", ID: "m1", Aliases: []string{"direct-fast"},
+				ContextWindow: 32000, MaxOutput: 4096,
+				Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion),
+			}},
+			Roles: map[string]agentloops.RoleConfig{"worker": {Target: "m1"}},
+		}, map[string]llmclient.LlmProvider{"p1": rp}, nil, "r-direct")
+		if err != nil {
+			t.Fatalf("NewRouterFromProviders: %v", err)
+		}
+		res = agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			Router: r,
+			TurnSelector: agentloops.TurnSelectorFunc(func(_ context.Context, _ agentloops.TurnContext) (agentloops.TurnTarget, error) {
+				return agentloops.TurnTarget{ModelOrAlias: "direct-fast", MaxTokens: 64, Stream: true}, nil
+			}),
+			Budget: agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "r-alias-nostream", Prompt: agentloops.Prompt{Task: "hi"}})
+		if res.StopReason != agentloops.StopError || res.Err == nil || !strings.Contains(res.Err.Error(), "streaming") {
+			t.Fatalf("expected pre-dispatch StopError for direct alias lacking streaming, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+		if len(rp.recordedCalls()) != 0 {
+			t.Fatalf("expected 0 provider calls on direct alias rejection, got %d", len(rp.recordedCalls()))
+		}
+	})
+
+	t.Run("slow OnChunk consumer completes cleanly under short StreamIdle", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeSSE(w,
+				`{"id":"s3","model":"ada-1","choices":[{"index":0,"delta":{"role":"assistant","content":"one "}}]}`,
+				`{"id":"s3","model":"ada-1","choices":[{"index":0,"delta":{"content":"two "}}]}`,
+				`{"id":"s3","model":"ada-1","choices":[{"index":0,"delta":{"content":"three"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}}`,
+				`[DONE]`,
+			)
+		}))
+		defer srv.Close()
+
+		r := newLoopbackRouter(t, srv.URL, agentloops.ProfileClientConfig{
+			StreamIdle: agentloops.Duration(40 * time.Millisecond),
+		})
+		defer func() { _ = r.Close() }()
+
+		var chunks []string
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			Router:       r,
+			TurnSelector: agentloops.StaticTurn("worker", 64),
+			Budget:       agentloops.Budget{MaxTurns: 2},
+			OnChunk: func(_ context.Context, _ string, _ int, c llmclient.StreamingChunk) {
+				if td, ok := c.(llmclient.TextDeltaChunk); ok {
+					time.Sleep(70 * time.Millisecond) // > StreamIdle (40ms): consumer slowness must not trigger wire idle timeout
+					chunks = append(chunks, td.Text)
+				}
+			},
+		}, agentloops.RunRequest{RunID: "r-slow-stream", Prompt: agentloops.Prompt{Task: "stream"}})
+		if res.StopReason != agentloops.StopCompleted || res.Err != nil {
+			t.Fatalf("expected clean completion with slow OnChunk, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+		if res.Artifact.Content != "one two three" || strings.Join(chunks, "") != "one two three" {
+			t.Fatalf("unexpected content=%q chunks=%v", res.Artifact.Content, chunks)
+		}
+	})
+}

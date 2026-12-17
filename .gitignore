@@ -19,3 +19,5 @@ secrets/
 bin/
 coverage.out
 *.test
+go.work
+go.work.sum
