@@ -75,6 +75,9 @@ func WithMaxOutputBytes(n int) StdioOption {
 
 // WithEnvAllowlist adds environment variable names that may be inherited from
 // the host process alongside the minimal default allowlist (PATH, TMPDIR, LANG, LC_ALL).
+// On Windows, allowlist TEMP/TMP explicitly if plugins need a temp directory.
+// Up to 1 KiB of plugin stderr may appear in process error messages, so avoid
+// exposing sensitive credentials to untrusted plugins.
 func WithEnvAllowlist(keys ...string) StdioOption {
 	return func(c *stdioConfig) {
 		c.envAllowlist = append(c.envAllowlist, keys...)
@@ -83,6 +86,8 @@ func WithEnvAllowlist(keys ...string) StdioOption {
 
 // WithExtraEnv adds explicit KEY=VALUE pairs to the plugin subprocess environment.
 // Extra entries override any inherited allowlisted variable with the same key.
+// Up to 1 KiB of plugin stderr may appear in process error messages, so avoid
+// passing sensitive credentials to untrusted plugins.
 func WithExtraEnv(kv ...string) StdioOption {
 	return func(c *stdioConfig) {
 		c.extraEnv = append(c.extraEnv, kv...)
@@ -207,6 +212,7 @@ func (r *stdioRunner) invoke(ctx context.Context, req Request) (Response, bool, 
 	cmd.Stderr = stderrBuf
 
 	runErr := cmd.Run()
+	reapProcessGroup(cmd)
 	if ctx.Err() != nil {
 		return Response{}, false, ctx.Err()
 	}
@@ -438,8 +444,6 @@ func (v *stdioVerifier) Verify(ctx context.Context, artifact agentloops.Artifact
 		return agentloops.Verdict{}, fmt.Errorf("plugin verifier %q returned ok without verdict", v.name)
 	}
 	verdict := *resp.Verdict
-	if strings.TrimSpace(verdict.Verifier) == "" {
-		verdict.Verifier = v.name
-	}
+	verdict.Verifier = v.name
 	return verdict, nil
 }

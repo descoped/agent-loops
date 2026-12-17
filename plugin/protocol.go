@@ -113,21 +113,28 @@ func (r Response) MarshalJSON() ([]byte, error) {
 	return json.Marshal(w)
 }
 
-// UnmarshalJSON strictly decodes a Response JSON object, rejecting unknown fields.
+// UnmarshalJSON strictly decodes a versioned Response JSON object, rejecting
+// empty input, null, unknown fields, trailing data, and protocol version mismatches.
 func (r *Response) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	if len(trimmed) == 0 {
+		return errors.New("empty plugin response")
+	}
+	if bytes.Equal(trimmed, []byte("null")) {
 		return errors.New("plugin response must be a JSON object")
 	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	var w wireResponse
 	if err := dec.Decode(&w); err != nil {
-		return err
+		return fmt.Errorf("decode plugin response: %w", err)
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return fmt.Errorf("trailing data: %w", cmp.Or(err, errors.New("unexpected trailing data")))
+		return fmt.Errorf("decode plugin response trailing data: %w", cmp.Or(err, errors.New("unexpected trailing data")))
+	}
+	if w.Version != ProtocolVersion {
+		return fmt.Errorf("unsupported plugin protocol version %d (want %d)", w.Version, ProtocolVersion)
 	}
 	*r = w.toResponse()
 	return nil
@@ -136,25 +143,9 @@ func (r *Response) UnmarshalJSON(data []byte) error {
 // DecodeResponse strictly decodes a versioned plugin Response, rejecting empty
 // input, null, unknown fields, trailing data, and protocol version mismatches.
 func DecodeResponse(raw []byte) (Response, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return Response{}, errors.New("empty plugin response")
+	var resp Response
+	if err := resp.UnmarshalJSON(raw); err != nil {
+		return Response{}, err
 	}
-	if bytes.Equal(trimmed, []byte("null")) {
-		return Response{}, errors.New("plugin response must be a JSON object")
-	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	var w wireResponse
-	if err := dec.Decode(&w); err != nil {
-		return Response{}, fmt.Errorf("decode plugin response: %w", err)
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return Response{}, fmt.Errorf("decode plugin response trailing data: %w", cmp.Or(err, errors.New("unexpected trailing data")))
-	}
-	if w.Version != ProtocolVersion {
-		return Response{}, fmt.Errorf("unsupported plugin protocol version %d (want %d)", w.Version, ProtocolVersion)
-	}
-	return w.toResponse(), nil
+	return resp, nil
 }

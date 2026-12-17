@@ -23,3 +23,6 @@ func setProcAttr(cmd *exec.Cmd) {
 	}
 	cmd.WaitDelay = 2 * time.Second
 }
+
+// reapProcessGroup is a no-op on non-Unix platforms without process-group kill.
+func reapProcessGroup(_ *exec.Cmd) {}

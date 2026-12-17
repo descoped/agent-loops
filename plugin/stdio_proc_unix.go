@@ -29,3 +29,10 @@ func killProcessGroup(cmd *exec.Cmd) error {
 	}
 	return err
 }
+
+// reapProcessGroup terminates any surviving members of the plugin's process
+// group after cmd.Run returns so daemonized grandchildren cannot outlive an
+// invocation that exited cleanly.
+func reapProcessGroup(cmd *exec.Cmd) {
+	_ = killProcessGroup(cmd)
+}

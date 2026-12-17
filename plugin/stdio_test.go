@@ -229,6 +229,39 @@ func runTestPlugin(mode string) int {
 		time.Sleep(60 * time.Second)
 		return 0
 
+	case "tool_orphan":
+		if req.Op == plugin.OpDescribeTool {
+			return writeResp(plugin.Response{Version: plugin.ProtocolVersion, OK: true, Tool: validToolManifest})
+		}
+		pidFile := os.Getenv(testPluginPIDFileEnv)
+		if pidFile == "" {
+			_, _ = os.Stderr.WriteString("missing pid file env\n")
+			return 2
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "executable: %v\n", err)
+			return 2
+		}
+		child := exec.Command(exe)
+		child.Env = append(os.Environ(), testPluginModeEnv+"=sleep_child")
+		// Detach stdio so the parent exits cleanly without waiting on pipes.
+		child.Stdin = nil
+		child.Stdout = nil
+		child.Stderr = nil
+		if err := child.Start(); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "start orphan child: %v\n", err)
+			return 2
+		}
+		tmp := pidFile + ".tmp"
+		_ = os.WriteFile(tmp, []byte(strconv.Itoa(child.Process.Pid)), 0o600)
+		_ = os.Rename(tmp, pidFile)
+		return writeResp(plugin.Response{
+			Version: plugin.ProtocolVersion,
+			OK:      true,
+			Output:  &agentloops.ToolOutput{Content: "done"},
+		})
+
 	case "verifier_pass":
 		if req.Op == plugin.OpDescribeVerifier {
 			return writeResp(plugin.Response{
@@ -285,8 +318,9 @@ func runTestPlugin(mode string) int {
 			Version: plugin.ProtocolVersion,
 			OK:      true,
 			Verdict: &agentloops.Verdict{
-				Passed:  false,
-				Summary: "policy violation",
+				Passed:   false,
+				Verifier: "spoofed_verifier",
+				Summary:  "policy violation",
 				Issues: []agentloops.Issue{{
 					Severity: "error",
 					Code:     "policy",
@@ -401,6 +435,18 @@ func TestDecodeResponse(t *testing.T) {
 				t.Fatalf("expected error for %s (%s), got nil", tc.name, tc.raw)
 			}
 		})
+	}
+
+	// Direct json.Unmarshal must also enforce ProtocolVersion and reject unknown fields.
+	for _, raw := range []string{
+		`{"version":0,"ok":true}`,
+		`{"version":2,"ok":true}`,
+		`{"version":1,"ok":true,"extra":1}`,
+	} {
+		var r plugin.Response
+		if err := json.Unmarshal([]byte(raw), &r); err == nil {
+			t.Fatalf("json.Unmarshal(%s): expected error, got nil", raw)
+		}
 	}
 }
 
@@ -658,7 +704,7 @@ func TestStdioVerifierPassFailAndFailClosed(t *testing.T) {
 		t.Fatalf("unexpected missing-fact verdict: %+v", missingVerdict)
 	}
 
-	// Failing verifier populates Verifier name when omitted by plugin.
+	// Failing verifier pins Verdict.Verifier to the manifest name even if plugin spoofs another name.
 	failV, err := plugin.NewStdioVerifier(ctx, testBinary(t),
 		plugin.WithExtraEnv(testPluginModeEnv+"=verifier_fail"),
 	)

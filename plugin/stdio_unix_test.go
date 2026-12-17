@@ -81,6 +81,31 @@ func TestStdioToolTimeoutAndCancelKillProcessGroup(t *testing.T) {
 	assertPIDDead(t, pidFile2)
 }
 
+func TestStdioToolExitsZeroReapsOrphanGrandchild(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pidFile := filepath.Join(t.TempDir(), "orphan.pid")
+
+	tool, err := plugin.NewStdioTool(ctx, testBinary(t), 0,
+		plugin.WithExtraEnv(
+			testPluginModeEnv+"=tool_orphan",
+			testPluginPIDFileEnv+"="+pidFile,
+		),
+	)
+	if err != nil {
+		t.Fatalf("NewStdioTool: %v", err)
+	}
+
+	out, err := tool.Execute(ctx, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if out.IsError || out.Content != "done" {
+		t.Fatalf("unexpected output: %+v", out)
+	}
+	assertPIDDead(t, pidFile)
+}
+
 func assertPIDDead(t *testing.T, pidFile string) {
 	t.Helper()
 	raw, err := os.ReadFile(pidFile)
@@ -94,11 +119,25 @@ func assertPIDDead(t *testing.T, pidFile string) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		err := syscall.Kill(pid, 0)
-		if errors.Is(err, syscall.ESRCH) {
+		if errors.Is(err, syscall.ESRCH) || isLinuxZombie(pid) {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	_ = syscall.Kill(pid, syscall.SIGKILL)
 	t.Fatalf("grandchild pid %d survived process-group kill", pid)
+}
+
+func isLinuxZombie(pid int) bool {
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	s := string(data)
+	idx := strings.LastIndexByte(s, ')')
+	if idx < 0 || idx+2 >= len(s) {
+		return false
+	}
+	fields := strings.Fields(s[idx+1:])
+	return len(fields) > 0 && fields[0] == "Z"
 }
