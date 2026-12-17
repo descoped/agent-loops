@@ -1,0 +1,74 @@
+{
+  "scenario": "local-code-maintenance-openai",
+  "capabilities": [
+    "structured_outputs",
+    "tool_use"
+  ],
+  "entries": [
+    {
+      "request_digest": "c3e6359ff2b722fea44bc86e657270453276a285658d126335a8f9ef6f57ab03",
+      "response": {
+        "content": [
+          {
+            "kind": "tool_use",
+            "id": "call-git-diff",
+            "name": "git_diff",
+            "input": {}
+          }
+        ],
+        "finish_reason": {
+          "kind": "tool_use"
+        },
+        "usage": {
+          "input_tokens": 220,
+          "output_tokens": 22,
+          "cached_tokens": 0
+        },
+        "model_id": "gpt-5.4"
+      }
+    },
+    {
+      "request_digest": "d2b7354dc65f62ba3505634647569e23e1e1f60b94d2ed9ef09bfd0fb3ad2625",
+      "response": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "Inspected git_diff: add.go replaces `return a + b + 1` with `return a + b` cleanly."
+          }
+        ],
+        "finish_reason": {
+          "kind": "end_turn"
+        },
+        "usage": {
+          "input_tokens": 310,
+          "output_tokens": 26,
+          "cached_tokens": 0
+        },
+        "model_id": "gpt-5.4"
+      }
+    },
+    {
+      "request_digest": "31ce1b5e6322f6773c0161ed5bf09c7ca102085b6cdfe49cace268b42becff53",
+      "response": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "{\"passed\":true,\"summary\":\"git_diff confirms add.go fixes the off-by-one defect cleanly and matches the summary\",\"issues\":[]}"
+          }
+        ],
+        "finish_reason": {
+          "kind": "end_turn"
+        },
+        "usage": {
+          "input_tokens": 350,
+          "output_tokens": 36,
+          "cached_tokens": 0
+        },
+        "model_id": "gpt-5.4",
+        "upstream_route": {
+          "settled_cost_usd": "0.0012"
+        }
+      }
+    }
+  ]
+}

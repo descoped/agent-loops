@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fail-closed multi-profile `Router` (`NewRouter`, `NewRouterFromProviders`, startup validation, distinct-checker enforcement, bounded observer bridge, and 12-kind failover matrix) and bounded append-only `RunLoop` (structured/coerced finalize turns, compaction, tool resilience, guards, and cassette replay).
 - Maker ≠ Checker orchestration (`RunVerified`), mechanical-first `verify.Chain`, deterministic `verify.FactVerifier`, read-only-enforced `verify.Checker`, and offline replay-cassette example (`examples/fact_checked_digest`).
 - Opt-in per-role and per-turn streaming (`RoleConfig.Stream`, `TurnTarget.Stream`, `LoopConfig.OnChunk`, `Router.DispatchRoleStream`, and `ProfileClientConfig` `awaiting_response` / `stream_idle` durations) with fail-closed `CapabilityStreaming` validation and pre-first-chunk failover.
+- Read-write `os.Root` workspace tools (`tools/workspace`: `write_file`, `edit_file`, and allowlisted `run_command` with scrubbed environment and process-group reaping) and git worktree/inspect tools (`tools/git`: `CreateWorktree`, `RemoveWorktree`, `git_status`, `git_diff`, `git_log`).
+- SSRF-guarded, DNS-pinned, redirect-free outbound HTTP tool (`tools/http`: `http_request`) with strict host allowlisting and bounded response capture.
+- Versioned plugin wire protocol and stdio subprocess host (`plugin/protocol.go`, `plugin/stdio.go`) plus zero-dep stdio MCP client (`plugin/mcp`) with host-assigned `Access` masks.
+- Optional pure-Go SQLite adapter submodule (`adapters/sqlite`: `modernc.org/sqlite` implementing `StateStore`, `FactStore`, `TraceSink`, and `KillSwitch`) and `just adapters-check` + CI `adapters` matrix job.
+- Optional pure-Go WebAssembly WASI Preview 1 plugin adapter submodule (`adapters/wasm`: `wazero` with zero host FS/network/env/args, fresh per-call instances, bounded stdout/stderr, memory-page caps, and `WithCloseOnContextDone` timeout enforcement).
+- Offline/live local code maintenance example (`examples/local_code_maintenance`) demonstrating isolated git worktree edits, `run_command` verification, read-only git Checker inspection, CAS `ApprovalCheckpoint` persistence, RFC 8785 cassette replay, and `--live` streaming mode.
 
 ### Changed
 - Calibrated the root `loc` gate in `justfile` and CI from 1,500 raw lines to 2,000 non-blank, non-comment SLOC so doc comments are not penalized while keeping the core router and loop cleanly in root `package agentloops` without `internal/` indirection.
