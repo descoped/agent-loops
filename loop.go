@@ -143,6 +143,9 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		if err != nil {
 			return fail(stopOrErr(), err)
 		}
+		if isChecker && cfg.Router != nil && cfg.Router.DistinctCheckerEnabled() && target.ModelOrAlias != cfg.Router.CheckerRole() {
+			return fail(StopError, fmt.Errorf("checker must use router checker role %q, got %q", cfg.Router.CheckerRole(), target.ModelOrAlias))
+		}
 		candidates, err := resolveLoopCandidates(cfg, target.ModelOrAlias, activeKind, activeProfile)
 		if err != nil {
 			return fail(StopError, err)

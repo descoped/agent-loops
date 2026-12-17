@@ -205,6 +205,12 @@ func (r *Router) RoleConfig(role string) (RoleConfig, bool) {
 	return rc, ok
 }
 
+// CheckerRole returns the configured checker role name (default "checker").
+func (r *Router) CheckerRole() string { return r.cfg.EffectiveCheckerRole() }
+
+// DistinctCheckerEnabled reports whether Maker != Checker role enforcement is active.
+func (r *Router) DistinctCheckerEnabled() bool { return r.cfg.DistinctCheckerEnabled() }
+
 // DispatchRole dispatches req to role (or direct model/alias) with bounded failover.
 func (r *Router) DispatchRole(ctx context.Context, role string, req llmclient.LlmRequest, turnIndex int) (*llmclient.LlmResponse, llmclient.ProviderKind, error) {
 	candidates, err := r.resolveCandidates(role, "", "")

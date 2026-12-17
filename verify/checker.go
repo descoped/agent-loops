@@ -15,6 +15,7 @@ import (
 )
 
 // CheckerConfig configures an independent read-only LLM Checker verifier.
+// When using SingleProvider without Router, enforcing Maker != Checker model distinctness is the caller's responsibility.
 type CheckerConfig struct {
 	Name           string
 	Router         *agentloops.Router
@@ -44,7 +45,7 @@ func NewChecker(cfg CheckerConfig) (*Checker, error) {
 		if cfg.Router == nil {
 			return nil, errors.New("checker requires TurnSelector when using SingleProvider")
 		}
-		cfg.TurnSelector = agentloops.StaticTurn("checker", 1024)
+		cfg.TurnSelector = agentloops.StaticTurn(cfg.Router.CheckerRole(), 1024)
 	}
 	if strings.TrimSpace(cfg.Name) == "" {
 		cfg.Name = "checker"

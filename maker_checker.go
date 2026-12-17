@@ -108,6 +108,7 @@ func RunVerified(ctx context.Context, cfg VerifiedConfig, req RunRequest) (res R
 		}
 
 		verifyCtx := sharedCtx(true, rev)
+		res.Verdicts = nil
 		var failed []Verdict
 		for _, v := range cfg.Verifiers {
 			if r, err, stopped := checkLive(); stopped {

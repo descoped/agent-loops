@@ -222,6 +222,9 @@ func TestRunVerifiedCrossVendorRevisionAndNeedsGate(t *testing.T) {
 	if res.Usage.Revisions != 1 || res.Usage.Turns != 8 {
 		t.Fatalf("unexpected usage: %+v", res.Usage)
 	}
+	if len(res.Verdicts) != 2 || !res.Verdicts[0].Passed || !res.Verdicts[1].Passed {
+		t.Fatalf("expected res.Verdicts to reflect only final-revision passing verdicts, got %+v", res.Verdicts)
+	}
 	if !sink.Closed() {
 		t.Fatal("expected TraceSink closed on RunVerified completion")
 	}
@@ -396,5 +399,48 @@ func TestRunVerifiedPreservesRevisionInTurnSchedule(t *testing.T) {
 	}
 	if len(oai.reqs) != 2 || oai.reqs[0].Model != "gpt-5.4-mini" {
 		t.Fatalf("expected revision rule to route to gpt-5.4-mini, got %d reqs", len(oai.reqs))
+	}
+}
+
+func TestRunVerifiedRefusesCheckerUsingMakerRole(t *testing.T) {
+	caps := llmclient.NewCapabilitySet(llmclient.CapabilityStructuredOutputs)
+	anth := &queueProvider{
+		kind: llmclient.ProviderKindAnthropic,
+		caps: caps,
+		resps: []llmclient.LlmResponse{
+			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "draft"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
+			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"draft","citations":[]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
+		},
+	}
+	oai := &queueProvider{kind: llmclient.ProviderKindOpenAI, caps: caps}
+	router := makeMakerCheckerRouter(t, anth, oai)
+	defer func() { _ = router.Close() }()
+
+	badChecker, err := verify.NewChecker(verify.CheckerConfig{
+		Router:       router,
+		TurnSelector: agentloops.StaticTurn("maker", 128),
+		Instructions: agentloops.TrustedString("Check."),
+	})
+	if err != nil {
+		t.Fatalf("NewChecker: %v", err)
+	}
+
+	res := agentloops.RunVerified(context.Background(), agentloops.VerifiedConfig{
+		Maker: agentloops.LoopConfig{
+			Name:           "digest",
+			Router:         router,
+			TurnSelector:   agentloops.StaticTurn("maker", 128),
+			ArtifactSchema: digestSchema(),
+			Budget:         agentloops.Budget{MaxTurns: 6, MaxTotalTokens: 10000},
+		},
+		Verifiers: []agentloops.Verifier{badChecker},
+		Facts:     store.NewMemoryFactStore(),
+	}, agentloops.RunRequest{
+		RunID:  "run-bad-checker-role",
+		Prompt: agentloops.Prompt{Instructions: agentloops.TrustedString("Write."), Task: "Go."},
+	})
+
+	if res.StopReason != agentloops.StopError || res.Err == nil || !strings.Contains(res.Err.Error(), `checker must use router checker role "checker"`) {
+		t.Fatalf("expected StopError refusing maker role in checker, got stop=%s err=%v", res.StopReason, res.Err)
 	}
 }
