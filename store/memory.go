@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -40,8 +41,45 @@ func cloneTraceEvent(e agentloops.TraceEvent) agentloops.TraceEvent {
 		u := *e.Usage
 		e.Usage = &u
 	}
-	e.Details = maps.Clone(e.Details)
+	e.Details = cloneDetails(e.Details)
 	return e
+}
+
+func cloneDetails(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = cloneValue(v)
+	}
+	return out
+}
+
+func cloneValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return cloneDetails(x)
+	case map[string]string:
+		return maps.Clone(x)
+	case []any:
+		if x == nil {
+			return nil
+		}
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = cloneValue(elem)
+		}
+		return out
+	case []string:
+		return slices.Clone(x)
+	case []byte:
+		return bytes.Clone(x)
+	case []int:
+		return slices.Clone(x)
+	default:
+		return v
+	}
 }
 
 func buildIDSet(ids []string) map[string]struct{} {
@@ -74,6 +112,8 @@ func matchesFactQuery(f agentloops.Fact, q agentloops.FactQuery, idSet map[strin
 }
 
 // MemoryStateStore is a concurrency-safe in-memory StateStore with CAS versioning.
+// Document.Version is the SHA-256 hex digest of the stored content bytes, so
+// reverting content (A -> B -> A) yields the original version string.
 type MemoryStateStore struct {
 	mu   sync.Mutex
 	docs map[string]agentloops.Document

@@ -83,6 +83,7 @@ func TestReadOnlyToolsHappyPathAndCaps(t *testing.T) {
 		"sub/bin.dat":     {0x00, 0x01, 'A', 'd', 'a', 0x00},
 		"sub/big.txt":     []byte(strings.Repeat("Ada\n", 40)),
 		"utf8.txt":        []byte("ééééé"),
+		"bad_utf8.bin":    {0xff, 0xfe, 'a', 'b'},
 		"empty_dir/.keep": []byte("keep"),
 	}
 	for rel, data := range files {
@@ -139,21 +140,32 @@ func TestReadOnlyToolsHappyPathAndCaps(t *testing.T) {
 		t.Fatalf("expected truncated 32-byte output, got truncated=%v len=%d", rfOut.Truncated, len(rfOut.Content))
 	}
 
-	// read_file UTF-8 multi-byte boundary safety.
-	wsSmall, err := workspace.NewReadOnly(root, false, workspace.WithMaxFileBytes(5))
-	if err != nil {
-		t.Fatalf("NewReadOnly small: %v", err)
+	// read_file UTF-8 multi-byte boundary safety (both odd and even cut boundaries).
+	for _, capBytes := range []int{4, 5} {
+		wsSmall, err := workspace.NewReadOnly(root, false, workspace.WithMaxFileBytes(capBytes))
+		if err != nil {
+			t.Fatalf("NewReadOnly small(%d): %v", capBytes, err)
+		}
+		res, err = toolByName(t, wsSmall.Tools(), "read_file").Execute(ctx, json.RawMessage(`{"path":"utf8.txt"}`))
+		_ = wsSmall.Close()
+		if err != nil || res.IsError {
+			t.Fatalf("read_file utf8.txt cap=%d failed: out=%+v err=%v", capBytes, res, err)
+		}
+		if err := json.Unmarshal([]byte(res.Content), &rfOut); err != nil {
+			t.Fatalf("decode utf8 read_file: %v", err)
+		}
+		if !rfOut.Truncated || rfOut.Content != "éé" {
+			t.Fatalf("expected valid UTF-8 truncation 'éé' for cap=%d, got %+v", capBytes, rfOut)
+		}
 	}
-	defer func() { _ = wsSmall.Close() }()
-	res, err = toolByName(t, wsSmall.Tools(), "read_file").Execute(ctx, json.RawMessage(`{"path":"utf8.txt"}`))
-	if err != nil || res.IsError {
-		t.Fatalf("read_file utf8.txt failed: out=%+v err=%v", res, err)
-	}
-	if err := json.Unmarshal([]byte(res.Content), &rfOut); err != nil {
-		t.Fatalf("decode utf8 read_file: %v", err)
-	}
-	if !rfOut.Truncated || rfOut.Content != "éé" {
-		t.Fatalf("expected valid UTF-8 truncation 'éé', got %+v", rfOut)
+
+	// read_file rejects binary data (NUL bytes) and invalid UTF-8 as recoverable DomainError.
+	for _, binPath := range []string{"sub/bin.dat", "bad_utf8.bin"} {
+		arg, _ := json.Marshal(map[string]string{"path": binPath})
+		res, err = readFile.Execute(ctx, arg)
+		if err != nil || !res.IsError {
+			t.Fatalf("read_file(%q) expected recoverable error for binary/non-UTF-8, got out=%+v err=%v", binPath, res, err)
+		}
 	}
 
 	// read_file rejects directories cleanly as recoverable domain error.

@@ -220,7 +220,9 @@ func TestMemoryKillSwitchAndTraceSink(t *testing.T) {
 		t.Fatal("new sink must not be closed")
 	}
 	usage := &agentloops.Usage{InputTokens: 10, OutputTokens: 5}
-	details := map[string]any{"k": "v"}
+	nestedMap := map[string]any{"inner": "orig"}
+	nestedSlice := []any{"a", "b"}
+	details := map[string]any{"k": "v", "nested": nestedMap, "items": nestedSlice}
 	ev := agentloops.TraceEvent{
 		RunID:     "run-1",
 		Kind:      agentloops.TraceRunStart,
@@ -233,14 +235,29 @@ func TestMemoryKillSwitchAndTraceSink(t *testing.T) {
 	}
 	usage.InputTokens = 999
 	details["k"] = "mutated"
+	nestedMap["inner"] = "mutated"
+	nestedSlice[0] = "mutated"
 
 	events := sink.Events()
 	if len(events) != 1 || events[0].Usage.InputTokens != 10 || events[0].Details["k"] != "v" {
 		t.Fatalf("TraceEvent defensive copy failed: %+v", events)
 	}
+	gotNested, ok := events[0].Details["nested"].(map[string]any)
+	if !ok || gotNested["inner"] != "orig" {
+		t.Fatalf("TraceEvent nested map deep copy failed: %+v", events[0].Details["nested"])
+	}
+	gotSlice, ok := events[0].Details["items"].([]any)
+	if !ok || len(gotSlice) != 2 || gotSlice[0] != "a" {
+		t.Fatalf("TraceEvent nested slice deep copy failed: %+v", events[0].Details["items"])
+	}
 	events[0].Details["k"] = "mutated-2"
-	if sink.Events()[0].Details["k"] != "v" {
-		t.Fatal("Events() defensive copy failed")
+	gotNested["inner"] = "mutated-2"
+	gotSlice[0] = "mutated-2"
+	fresh := sink.Events()[0]
+	if fresh.Details["k"] != "v" ||
+		fresh.Details["nested"].(map[string]any)["inner"] != "orig" ||
+		fresh.Details["items"].([]any)[0] != "a" {
+		t.Fatalf("Events() deep copy failed: %+v", fresh.Details)
 	}
 
 	if err := sink.Close(ctx); err != nil {
@@ -269,9 +286,12 @@ func TestFSStateStoreCASValidationAndStaleLock(t *testing.T) {
 		t.Fatalf("Load absent got %v, want ErrNotFound", err)
 	}
 
-	// Key validation must reject traversal, absolute paths, NUL bytes, leading/trailing slashes, and .lock.
+	// Key validation must reject traversal, absolute paths, NUL bytes, leading/trailing slashes,
+	// whitespace-only keys, and reserved .lock / .tmp- segments.
 	badKeys := []string{
 		"",
+		"   ",
+		"\t\n",
 		"/etc/passwd",
 		"../escape",
 		"a/../b",
@@ -283,6 +303,9 @@ func TestFSStateStoreCASValidationAndStaleLock(t *testing.T) {
 		"/leading",
 		"state.lock",
 		"runs/id.lock",
+		"a.lock/b",
+		".tmp-123",
+		"runs/.tmp-abc/state",
 		"a\x00b",
 		`a\b`,
 	}
@@ -618,6 +641,27 @@ func TestJSONLFactStoreAndTraceSink(t *testing.T) {
 	gotLimited, err := fs.Query(ctx, agentloops.FactQuery{Predicate: "wrote", Limit: 1})
 	if err != nil || len(gotLimited) != 1 || gotLimited[0].ID != "1" {
 		t.Fatalf("Query Limit failed: %+v err=%v", gotLimited, err)
+	}
+
+	// Regression: an oversized fact (> 1 MiB JSONL line) must be rejected before writing
+	// so future Query calls never break with bufio.ErrTooLong.
+	oversized := agentloops.Fact{
+		ID:         "oversized",
+		Subject:    "Ada",
+		Predicate:  "blob",
+		Object:     strings.Repeat("z", 1024*1024),
+		Source:     "s3",
+		ObservedAt: now,
+	}
+	if err := fs.Append(ctx,
+		agentloops.Fact{ID: "should-not-write", Subject: "Ada", Predicate: "atomic", Object: "x", Source: "s3", ObservedAt: now},
+		oversized,
+	); err == nil {
+		t.Fatal("expected Append to reject fact exceeding maxJSONLLineBytes")
+	}
+	afterReject, err := fs.Query(ctx, agentloops.FactQuery{})
+	if err != nil || len(afterReject) != 3 {
+		t.Fatalf("Query after oversized Append rejection got len=%d err=%v, want 3 and nil", len(afterReject), err)
 	}
 
 	// JSONLTraceSink: emit, close, repeat close, emit-after-close.

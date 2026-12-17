@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -33,6 +35,7 @@ func WithLockTimeout(d time.Duration) FSOption {
 }
 
 // WithStaleLockTTL sets the age after which an existing lockfile is treated as stale and reclaimed.
+// Locks are not refreshed while held, so this TTL should exceed the worst-case duration of a single Save.
 func WithStaleLockTTL(d time.Duration) FSOption {
 	return func(s *FSStateStore) {
 		s.staleLockTTL = d
@@ -41,6 +44,8 @@ func WithStaleLockTTL(d time.Duration) FSOption {
 
 // FSStateStore persists versioned documents under a local root directory using
 // O_CREATE|O_EXCL lockfiles and atomic temp-file renames for cross-process CAS.
+// Document.Version is the SHA-256 hex digest of the stored content bytes, so
+// reverting content (A -> B -> A) yields the original version string.
 type FSStateStore struct {
 	rootDir      string
 	lockTimeout  time.Duration
@@ -91,7 +96,7 @@ func NewFSStateStore(rootDir string, opts ...FSOption) (*FSStateStore, error) {
 }
 
 func validateFSKey(key string) error {
-	if key == "" {
+	if strings.TrimSpace(key) == "" {
 		return errors.New("state key must not be empty")
 	}
 	if strings.ContainsRune(key, 0) {
@@ -103,12 +108,15 @@ func validateFSKey(key string) error {
 	if strings.HasPrefix(key, "/") || strings.HasSuffix(key, "/") || filepath.IsAbs(key) {
 		return fmt.Errorf("invalid state key %q: must be relative without leading or trailing slash", key)
 	}
-	if strings.HasSuffix(key, ".lock") {
-		return fmt.Errorf("invalid state key %q: reserved .lock suffix", key)
-	}
 	for _, seg := range strings.Split(key, "/") {
 		if seg == "" || seg == "." || seg == ".." {
 			return fmt.Errorf("invalid state key %q: contains invalid path segment %q", key, seg)
+		}
+		if strings.HasSuffix(seg, ".lock") {
+			return fmt.Errorf("invalid state key %q: reserved .lock suffix in segment %q", key, seg)
+		}
+		if strings.HasPrefix(seg, ".tmp-") {
+			return fmt.Errorf("invalid state key %q: reserved .tmp- prefix in segment %q", key, seg)
 		}
 	}
 	if path.Clean(key) != key {
@@ -313,8 +321,9 @@ func (s *FSStateStore) acquireLock(ctx context.Context, key, lockPath string) (f
 
 		// Reclaim lockfile if its mtime exceeds staleLockTTL.
 		if info, statErr := os.Lstat(lockPath); statErr == nil && time.Since(info.ModTime()) > s.staleLockTTL {
-			_ = os.Remove(lockPath)
-			continue
+			if s.reclaimStaleLock(lockPath, info) {
+				continue
+			}
 		}
 
 		remaining := time.Until(deadline)
@@ -331,6 +340,47 @@ func (s *FSStateStore) acquireLock(ctx context.Context, key, lockPath string) (f
 		}
 		backoff = min(backoff*2, maxLockBackoff)
 	}
+}
+
+func (s *FSStateStore) reclaimStaleLock(lockPath string, staleInfo os.FileInfo) bool {
+	reclaimPath := lockPath + ".reclaim"
+	rf, err := os.OpenFile(reclaimPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		// If a previous reclaimer crashed holding .reclaim past staleLockTTL, clear it.
+		if errors.Is(err, os.ErrExist) {
+			if rInfo, statErr := os.Lstat(reclaimPath); statErr == nil && time.Since(rInfo.ModTime()) > s.staleLockTTL {
+				_ = os.Remove(reclaimPath)
+			}
+		}
+		return false
+	}
+	reclaimInfo, rStatErr := rf.Stat()
+	_ = rf.Close()
+	defer func() {
+		if rStatErr != nil {
+			_ = os.Remove(reclaimPath)
+			return
+		}
+		if cur, err := os.Lstat(reclaimPath); err == nil && os.SameFile(reclaimInfo, cur) {
+			_ = os.Remove(reclaimPath)
+		}
+	}()
+
+	curInfo, err := os.Lstat(lockPath)
+	if err != nil || !os.SameFile(staleInfo, curInfo) || time.Since(curInfo.ModTime()) <= s.staleLockTTL {
+		return false
+	}
+
+	var rnd [8]byte
+	_, _ = rand.Read(rnd[:])
+	tombstone := fmt.Sprintf("%s.stale-%d-%s", lockPath, os.Getpid(), hex.EncodeToString(rnd[:]))
+	if err := os.Rename(lockPath, tombstone); err != nil {
+		return false
+	}
+	if tombInfo, err := os.Lstat(tombstone); err == nil && os.SameFile(staleInfo, tombInfo) {
+		_ = os.Remove(tombstone)
+	}
+	return true
 }
 
 func writeAtomic(dir, target string, data []byte) error {
@@ -359,6 +409,8 @@ func writeAtomic(dir, target string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp file: %w", err)
 	}
+	// Parent directory fsync is intentionally omitted for local harness use;
+	// the file contents are synced before the atomic rename.
 	if err := os.Rename(tmpPath, target); err != nil {
 		return fmt.Errorf("rename temp file: %w", err)
 	}

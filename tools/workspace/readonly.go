@@ -152,6 +152,17 @@ func (s *ReadOnlySet) readFileTool() agentloops.Tool {
 			if err != nil {
 				return readFileOutput{}, agentloops.DomainError(err.Error())
 			}
+			info, err := s.root.Stat(cleanPath)
+			if err != nil {
+				if errors.Is(err, os.ErrClosed) {
+					return readFileOutput{}, err
+				}
+				return readFileOutput{}, agentloops.DomainError(fmt.Sprintf("cannot stat %q: %v", cleanPath, err))
+			}
+			if !info.Mode().IsRegular() {
+				return readFileOutput{}, agentloops.DomainError(fmt.Sprintf("%q is not a regular file", cleanPath))
+			}
+
 			f, err := s.root.Open(cleanPath)
 			if err != nil {
 				if errors.Is(err, os.ErrClosed) {
@@ -161,22 +172,28 @@ func (s *ReadOnlySet) readFileTool() agentloops.Tool {
 			}
 			defer func() { _ = f.Close() }()
 
-			info, err := f.Stat()
+			fInfo, err := f.Stat()
 			if err != nil {
 				return readFileOutput{}, agentloops.DomainError(fmt.Sprintf("cannot stat %q: %v", cleanPath, err))
 			}
-			if info.IsDir() {
-				return readFileOutput{}, agentloops.DomainError(fmt.Sprintf("%q is a directory", cleanPath))
+			if !fInfo.Mode().IsRegular() {
+				return readFileOutput{}, agentloops.DomainError(fmt.Sprintf("%q is not a regular file", cleanPath))
 			}
 
 			data, err := io.ReadAll(io.LimitReader(f, int64(s.maxFileBytes)+1))
 			if err != nil {
 				return readFileOutput{}, agentloops.DomainError(fmt.Sprintf("cannot read %q: %v", cleanPath, err))
 			}
+			if bytes.IndexByte(data, 0) >= 0 {
+				return readFileOutput{}, agentloops.DomainError(fmt.Sprintf("%q contains binary data", cleanPath))
+			}
 			truncated := false
 			if len(data) > s.maxFileBytes {
 				truncated = true
 				data = trimIncompleteUTF8(data[:s.maxFileBytes])
+			}
+			if !utf8.Valid(data) {
+				return readFileOutput{}, agentloops.DomainError(fmt.Sprintf("%q is not valid UTF-8 text", cleanPath))
 			}
 			return readFileOutput{
 				Path:      cleanPath,
@@ -247,6 +264,8 @@ func (s *ReadOnlySet) listFilesTool() agentloops.Tool {
 					if !ok {
 						return nil
 					}
+				} else if !d.Type().IsRegular() {
+					return nil
 				}
 				if len(entries) >= s.maxEntries {
 					truncated = true
@@ -335,6 +354,17 @@ func (s *ReadOnlySet) searchTextTool() agentloops.Tool {
 				if d.IsDir() {
 					return nil
 				}
+				if d.Type()&fs.ModeSymlink != 0 {
+					ok, err := s.isSafeSymlinkFile(p)
+					if err != nil {
+						return err
+					}
+					if !ok {
+						return nil
+					}
+				} else if !d.Type().IsRegular() {
+					return nil
+				}
 				fileMatches, capped, err := s.searchFile(p, in.Query, s.maxMatches-len(matches))
 				if err != nil {
 					if errors.Is(err, os.ErrClosed) {
@@ -368,7 +398,7 @@ func (s *ReadOnlySet) isSafeSymlinkFile(relPath string) (bool, error) {
 		}
 		return false, nil
 	}
-	return !info.IsDir(), nil
+	return info.Mode().IsRegular(), nil
 }
 
 func (s *ReadOnlySet) ensureDir(dir string) error {
@@ -393,7 +423,7 @@ func (s *ReadOnlySet) searchFile(relPath, query string, remaining int) ([]Match,
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
-	if err != nil || info.IsDir() || info.Size() > int64(s.maxFileBytes) {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > int64(s.maxFileBytes) {
 		return nil, false, err
 	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(s.maxFileBytes)+1))

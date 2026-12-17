@@ -55,6 +55,9 @@ func (s *JSONLFactStore) Append(ctx context.Context, facts ...agentloops.Fact) e
 		if err != nil {
 			return fmt.Errorf("marshal fact %d: %w", i, err)
 		}
+		if len(raw)+1 > maxJSONLLineBytes {
+			return fmt.Errorf("fact %d exceeds maximum JSONL line size (%d > %d bytes)", i, len(raw)+1, maxJSONLLineBytes)
+		}
 		buf.Write(raw)
 		buf.WriteByte('\n')
 	}
