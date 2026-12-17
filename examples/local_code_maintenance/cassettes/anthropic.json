@@ -1,0 +1,136 @@
+{
+  "scenario": "local-code-maintenance-anthropic",
+  "capabilities": [
+    "structured_outputs",
+    "tool_use"
+  ],
+  "entries": [
+    {
+      "request_digest": "5db5aee432abc1e2fca6d11b64e89b15dacfa7000cd5fca36addd57ff1e77523",
+      "response": {
+        "content": [
+          {
+            "kind": "thinking",
+            "text": "Inspect add.go to locate the off-by-one bug.",
+            "signature": "sig-maker-fix"
+          },
+          {
+            "kind": "tool_use",
+            "id": "call-read-add",
+            "name": "read_file",
+            "input": {
+              "path": "add.go"
+            }
+          }
+        ],
+        "finish_reason": {
+          "kind": "tool_use"
+        },
+        "usage": {
+          "input_tokens": 240,
+          "output_tokens": 40,
+          "cached_tokens": 0
+        },
+        "model_id": "claude-sonnet-4-6"
+      }
+    },
+    {
+      "request_digest": "24e554dc025211e7c1379675f0a0bcfc0976aaf813c9c5953cce7bc9472297c5",
+      "response": {
+        "content": [
+          {
+            "kind": "tool_use",
+            "id": "call-edit-add",
+            "name": "edit_file",
+            "input": {
+              "path": "add.go",
+              "replacement": "return a + b",
+              "target": "return a + b + 1"
+            }
+          }
+        ],
+        "finish_reason": {
+          "kind": "tool_use"
+        },
+        "usage": {
+          "input_tokens": 310,
+          "output_tokens": 52,
+          "cached_tokens": 0
+        },
+        "model_id": "claude-sonnet-4-6"
+      }
+    },
+    {
+      "request_digest": "91a83e8bf6d163ac8360452baef381c707986e07d2074dc0ed76dc78002ce0c0",
+      "response": {
+        "content": [
+          {
+            "kind": "tool_use",
+            "id": "call-go-test",
+            "name": "run_command",
+            "input": {
+              "args": [
+                "test",
+                "-count=1",
+                "./..."
+              ],
+              "command": "go"
+            }
+          }
+        ],
+        "finish_reason": {
+          "kind": "tool_use"
+        },
+        "usage": {
+          "input_tokens": 360,
+          "output_tokens": 38,
+          "cached_tokens": 0
+        },
+        "model_id": "claude-sonnet-4-6"
+      }
+    },
+    {
+      "request_digest": "694a98f51c37ae5a1b2c246f68a2547e497b2dee7781d51165a0d2a82769c0fd",
+      "response": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "Fixed the off-by-one bug in add.go and verified go test ./... passes."
+          }
+        ],
+        "finish_reason": {
+          "kind": "end_turn"
+        },
+        "usage": {
+          "input_tokens": 420,
+          "output_tokens": 28,
+          "cached_tokens": 0
+        },
+        "model_id": "claude-sonnet-4-6"
+      }
+    },
+    {
+      "request_digest": "c3f306775d5945d1681bb1913e930516687e2638f505edcaa343f9a2a2045b05",
+      "response": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "{\"content\":\"# Code Maintenance Summary\\n\\n- Fixed the off-by-one defect in `Add(a, b)` inside `add.go` (`return a + b + 1` -\u003e `return a + b`) per fact-bug-1.\\n- Verified `go test ./...` exits 0 in the isolated git worktree.\\n\",\"citations\":[\"fact-bug-1\"]}"
+          }
+        ],
+        "finish_reason": {
+          "kind": "end_turn"
+        },
+        "usage": {
+          "input_tokens": 460,
+          "output_tokens": 64,
+          "cached_tokens": 0
+        },
+        "model_id": "claude-sonnet-4-6",
+        "upstream_route": {
+          "settled_cost_usd": "0.0024"
+        }
+      }
+    }
+  ]
+}
