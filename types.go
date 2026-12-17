@@ -109,15 +109,17 @@ type Reserve struct {
 
 // Budget defines hard mechanical limits for a run.
 type Budget struct {
-	MaxTurns           int      `json:"max_turns"`
-	MaxTotalTokens     uint64   `json:"max_total_tokens"`
+	MaxTurns int `json:"max_turns"`
+	// MaxTotalTokens caps cumulative input + output tokens across the run (0 = unlimited).
+	MaxTotalTokens uint64 `json:"max_total_tokens"`
+	// MaxOutputTokens caps cumulative output tokens across the run (0 = unlimited).
 	MaxOutputTokens    uint64   `json:"max_output_tokens,omitempty"`
 	MaxWallClock       Duration `json:"max_wall_clock"`
 	MaxToolCalls       int      `json:"max_tool_calls,omitempty"`
 	MaxToolOutputBytes int      `json:"max_tool_output_bytes,omitempty"`
 	ToolTimeout        Duration `json:"tool_timeout,omitempty"`
 	MaxRevisions       int      `json:"max_revisions,omitempty"`
-	CheckerReserve     Reserve  `json:"checker_reserve,omitempty"`
+	CheckerReserve     Reserve  `json:"checker_reserve,omitzero"`
 	KillSwitchPoll     Duration `json:"kill_switch_poll,omitempty"`
 }
 

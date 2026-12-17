@@ -29,7 +29,10 @@ func CheckResume(now time.Time, cp ApprovalCheckpoint, currentStateVersion, appr
 	if cp.ArtifactHash == "" || cp.StateVersion == "" {
 		return errors.New("checkpoint missing artifact_hash or state_version")
 	}
-	if !cp.ExpiresAt.IsZero() && !now.Before(cp.ExpiresAt) {
+	if cp.ExpiresAt.IsZero() {
+		return errors.New("checkpoint missing expires_at")
+	}
+	if !now.Before(cp.ExpiresAt) {
 		return ErrCheckpointExpired
 	}
 	if currentStateVersion != cp.StateVersion {

@@ -133,6 +133,9 @@ func DecodeLoopData(r io.Reader) (LoopData, error) {
 	if err := validateBudget(ld.Budget); err != nil {
 		return LoopData{}, err
 	}
+	if err := validateTurnSchedule(ld.TurnSchedule); err != nil {
+		return LoopData{}, err
+	}
 	return ld, nil
 }
 
@@ -177,6 +180,29 @@ func validateRouterConfig(cfg RouterConfig) error {
 		}
 		if role.ReasoningEffort != "" && !role.ReasoningEffort.IsValid() {
 			return fmt.Errorf("role %q has invalid reasoning_effort %q", name, role.ReasoningEffort)
+		}
+		for i, fb := range role.Fallback {
+			if strings.TrimSpace(fb) == "" {
+				return fmt.Errorf("role %q fallback[%d] must not be empty", name, i)
+			}
+		}
+	}
+	return nil
+}
+
+func validateTurnSchedule(s TurnSchedule) error {
+	if strings.TrimSpace(s.DefaultRole) == "" {
+		return errors.New("turn_schedule.default_role must not be empty")
+	}
+	if s.DefaultReasoning != "" && !s.DefaultReasoning.IsValid() {
+		return fmt.Errorf("turn_schedule.default_reasoning %q is invalid", s.DefaultReasoning)
+	}
+	for i, r := range s.Rules {
+		if r.ReasoningEffort != "" && !r.ReasoningEffort.IsValid() {
+			return fmt.Errorf("turn_schedule.rules[%d] has invalid reasoning_effort %q", i, r.ReasoningEffort)
+		}
+		if r.MinTurn != nil && r.MaxTurn != nil && *r.MinTurn > *r.MaxTurn {
+			return fmt.Errorf("turn_schedule.rules[%d] min_turn exceeds max_turn", i)
 		}
 	}
 	return nil

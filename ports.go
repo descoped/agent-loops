@@ -22,6 +22,9 @@ type StateReader interface {
 	Load(ctx context.Context, key string) (Document, error)
 }
 
+// StateStore persists versioned documents with optimistic concurrency.
+// Save with an empty doc.Version creates the key only if absent (returning ErrVersionConflict if it exists).
+// Save with a non-empty doc.Version performs compare-and-swap against the stored version.
 type StateStore interface {
 	StateReader
 	Save(ctx context.Context, doc Document) (string, error)

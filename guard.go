@@ -11,11 +11,10 @@ import (
 )
 
 type BudgetTracker struct {
-	mu              sync.Mutex
-	budget          Budget
-	startedAt       time.Time
-	usage           Usage
-	lastInputTokens uint64
+	mu        sync.Mutex
+	budget    Budget
+	startedAt time.Time
+	usage     Usage
 }
 
 func NewBudgetTracker(b Budget) *BudgetTracker {
@@ -39,7 +38,6 @@ func (t *BudgetTracker) RecordTurn(u llmclient.TokenUsage) {
 	t.usage.CachedInputTokens += u.CachedTokens
 	t.usage.OutputTokens += u.OutputTokens
 	t.usage.Turns++
-	t.lastInputTokens = u.InputTokens
 }
 
 func (t *BudgetTracker) RecordToolCall() bool {
@@ -61,10 +59,10 @@ func (t *BudgetTracker) RecordRevision() {
 func (t *BudgetTracker) CheckTurn(isChecker bool) (StopReason, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if capTurns := t.turnCapLocked(isChecker); capTurns > 0 && t.usage.Turns >= capTurns {
+	if capTurns, limited := t.turnCapLocked(isChecker); limited && t.usage.Turns >= capTurns {
 		return StopMaxTurns, false
 	}
-	if capTok := t.tokenCapLocked(isChecker); capTok > 0 && t.usage.TotalTokens() >= capTok {
+	if capTok, limited := t.tokenCapLocked(isChecker); limited && t.usage.TotalTokens() >= capTok {
 		return StopMaxTokens, false
 	}
 	if t.budget.MaxOutputTokens > 0 && t.usage.OutputTokens >= t.budget.MaxOutputTokens {
@@ -74,7 +72,8 @@ func (t *BudgetTracker) CheckTurn(isChecker bool) (StopReason, bool) {
 }
 
 // ClampMaxTokens clamps requested max_tokens against remaining budget before Dispatch.
-func (t *BudgetTracker) ClampMaxTokens(requested uint32, appendedBytes int, minOutput uint32, isChecker bool) (uint32, bool) {
+// prevConversationTokens is the previous turn's input+output tokens for the current conversation (0 on turn 0).
+func (t *BudgetTracker) ClampMaxTokens(requested uint32, prevConversationTokens uint64, appendedBytes int, minOutput uint32, isChecker bool) (uint32, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if minOutput == 0 {
@@ -84,8 +83,8 @@ func (t *BudgetTracker) ClampMaxTokens(requested uint32, appendedBytes int, minO
 	if limit == 0 {
 		return 0, false
 	}
-	if capTok := t.tokenCapLocked(isChecker); capTok > 0 {
-		estIn := t.lastInputTokens
+	if capTok, limited := t.tokenCapLocked(isChecker); limited {
+		estIn := prevConversationTokens
 		if appendedBytes > 0 {
 			estIn += uint64(appendedBytes) / 4
 		}
@@ -106,21 +105,27 @@ func (t *BudgetTracker) ClampMaxTokens(requested uint32, appendedBytes int, minO
 	return uint32(min(limit, math.MaxUint32)), true
 }
 
-func (t *BudgetTracker) turnCapLocked(isChecker bool) int {
-	if t.budget.MaxTurns <= 0 || isChecker || t.budget.CheckerReserve.Turns <= 0 {
-		return t.budget.MaxTurns
+func (t *BudgetTracker) turnCapLocked(isChecker bool) (int, bool) {
+	if t.budget.MaxTurns <= 0 {
+		return 0, false
 	}
-	return max(0, t.budget.MaxTurns-t.budget.CheckerReserve.Turns)
+	if isChecker || t.budget.CheckerReserve.Turns <= 0 {
+		return t.budget.MaxTurns, true
+	}
+	return max(0, t.budget.MaxTurns-t.budget.CheckerReserve.Turns), true
 }
 
-func (t *BudgetTracker) tokenCapLocked(isChecker bool) uint64 {
-	if t.budget.MaxTotalTokens == 0 || isChecker || t.budget.CheckerReserve.Tokens == 0 {
-		return t.budget.MaxTotalTokens
+func (t *BudgetTracker) tokenCapLocked(isChecker bool) (uint64, bool) {
+	if t.budget.MaxTotalTokens == 0 {
+		return 0, false
+	}
+	if isChecker || t.budget.CheckerReserve.Tokens == 0 {
+		return t.budget.MaxTotalTokens, true
 	}
 	if t.budget.CheckerReserve.Tokens >= t.budget.MaxTotalTokens {
-		return 0
+		return 0, true
 	}
-	return t.budget.MaxTotalTokens - t.budget.CheckerReserve.Tokens
+	return t.budget.MaxTotalTokens - t.budget.CheckerReserve.Tokens, true
 }
 
 func StopReasonFromContext(ctx context.Context) (StopReason, bool) {

@@ -45,14 +45,32 @@ type Untrusted struct {
 	Content string
 }
 
-// FormatUntrusted frames u deterministically with its content SHA-256 hex digest.
+// FormatUntrusted frames u deterministically with the SHA-256 hex digest of its original content,
+// neutralizing any embedded <untrusted or </untrusted tags so content cannot break out of the frame.
 func FormatUntrusted(u Untrusted) string {
 	sum := sha256.Sum256([]byte(u.Content))
 	src := strings.NewReplacer(`"`, `&quot;`, "\n", " ", "\r", " ").Replace(strings.TrimSpace(u.Source))
 	if src == "" {
 		src = "unknown"
 	}
-	return fmt.Sprintf("<untrusted source=%q sha256=%q>\n%s\n</untrusted>", src, hex.EncodeToString(sum[:]), u.Content)
+	return fmt.Sprintf("<untrusted source=%q sha256=%q>\n%s\n</untrusted>",
+		src, hex.EncodeToString(sum[:]), neutralizeUntrustedTags(u.Content))
+}
+
+func neutralizeUntrustedTags(s string) string {
+	lower := strings.ToLower(s)
+	var b strings.Builder
+	i := 0
+	for i < len(s) {
+		if s[i] == '<' && (strings.HasPrefix(lower[i:], "</untrusted") || strings.HasPrefix(lower[i:], "<untrusted")) {
+			b.WriteString("&lt;")
+			i++
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
 }
 
 type Prompt struct {
