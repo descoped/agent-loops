@@ -1,6 +1,7 @@
 package agentloops
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // ErrCheckerBudgetExhausted signals that an LLM verifier ran out of shared budget before producing a verdict.
@@ -26,9 +26,7 @@ type VerifiedConfig struct {
 // RunVerified runs Maker, verifies its artifact through all Verifiers, and triggers fresh-conversation
 // revisions with failed verdict issues framed as Untrusted context up to Budget.MaxRevisions.
 func RunVerified(ctx context.Context, cfg VerifiedConfig, req RunRequest) (res RunResult) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = cmp.Or(ctx, context.Background())
 	res.RunID = req.RunID
 	fail := func(r StopReason, err error) RunResult { res.StopReason, res.Err = r, err; return res }
 	if strings.TrimSpace(req.RunID) == "" {
@@ -43,23 +41,7 @@ func RunVerified(ctx context.Context, cfg VerifiedConfig, req RunRequest) (res R
 	tracker := NewBudgetTracker(cfg.Maker.Budget)
 	sink, ks := cfg.Maker.TraceSink, cfg.Maker.KillSwitch
 	gctx, _, stopGuard := StartGuard(ctx, cfg.Maker.Budget, ks)
-	emitWith := func(emitCtx context.Context, ev TraceEvent) {
-		if sink != nil {
-			ev.RunID, ev.ThreadID, ev.Timestamp = req.RunID, req.ThreadID, time.Now().UTC()
-			_ = sink.Emit(emitCtx, ev)
-		}
-	}
-	emit := func(ev TraceEvent) { emitWith(gctx, ev) }
-	checkLive := func() (StopReason, error, bool) {
-		if r, ok := StopReasonFromContext(gctx); ok {
-			return r, context.Cause(gctx), true
-		}
-		if st, halted := CheckKillSwitch(gctx, ks); halted {
-			emit(TraceEvent{Kind: TraceKillSwitch, StopReason: StopKillSwitched, Message: st.Reason})
-			return StopKillSwitched, fmt.Errorf("%w: %s", ErrKilled, st.Reason), true
-		}
-		return "", nil, false
-	}
+	emit := func(ev TraceEvent) { emitTrace(gctx, sink, req.RunID, req.ThreadID, ev) }
 	sharedCtx := func(isChecker bool, rev int) context.Context {
 		return WithSharedRun(gctx, SharedRun{
 			Tracker: tracker, RunID: req.RunID, ThreadID: req.ThreadID,
@@ -72,20 +54,12 @@ func RunVerified(ctx context.Context, cfg VerifiedConfig, req RunRequest) (res R
 		if cfg.Maker.Router != nil {
 			res.TraceDropped = cfg.Maker.Router.TraceDropped()
 		}
-		endCtx, endCancel := context.WithTimeout(context.WithoutCancel(gctx), 5*time.Second)
-		u := res.Usage
-		emitWith(endCtx, TraceEvent{Kind: TraceRunEnd, StopReason: res.StopReason, Usage: &u})
-		endCancel()
-		stopGuard()
-		if ferr := FlushTrace(ctx, sink); ferr != nil && cfg.Maker.TraceRequired &&
-			(res.StopReason == StopCompleted || res.StopReason == StopNeedsApproval) {
-			res.StopReason, res.Err = StopError, fmt.Errorf("flush trace: %w", ferr)
-		}
+		finishTraceRun(ctx, gctx, sink, req.RunID, req.ThreadID, stopGuard, cfg.Maker.TraceRequired, &res)
 	}()
 
 	var prevFailed []Verdict
 	for rev := 0; ; rev++ {
-		if r, err, stopped := checkLive(); stopped {
+		if r, err, stopped := checkRunLive(gctx, ks, sink, req.RunID, req.ThreadID, 0); stopped {
 			return fail(r, err)
 		}
 		makerCfg, makerReq := cfg.Maker, req
@@ -111,7 +85,7 @@ func RunVerified(ctx context.Context, cfg VerifiedConfig, req RunRequest) (res R
 		res.Verdicts = nil
 		var failed []Verdict
 		for _, v := range cfg.Verifiers {
-			if r, err, stopped := checkLive(); stopped {
+			if r, err, stopped := checkRunLive(gctx, ks, sink, req.RunID, req.ThreadID, 0); stopped {
 				return fail(r, err)
 			}
 			emit(TraceEvent{Kind: TraceVerifyStart, Message: v.Name()})
@@ -122,9 +96,7 @@ func RunVerified(ctx context.Context, cfg VerifiedConfig, req RunRequest) (res R
 				res.Unverified = unverified
 				return fail(r, fmt.Errorf("verifier %q: %w", v.Name(), err))
 			}
-			if verdict.Verifier == "" {
-				verdict.Verifier = v.Name()
-			}
+			verdict.Verifier = cmp.Or(verdict.Verifier, v.Name())
 			emit(TraceEvent{Kind: TraceVerifyEnd, Message: verdict.Summary, Details: map[string]any{
 				"verifier": verdict.Verifier, "passed": verdict.Passed, "issues": len(verdict.Issues),
 			}})
@@ -134,11 +106,10 @@ func RunVerified(ctx context.Context, cfg VerifiedConfig, req RunRequest) (res R
 			}
 		}
 		if len(failed) == 0 {
+			res.StopReason = StopCompleted
 			if cfg.NeedsGate {
 				res.StopReason = StopNeedsApproval
-				return res
 			}
-			res.StopReason = StopCompleted
 			return res
 		}
 		if rev >= cfg.Maker.Budget.MaxRevisions {

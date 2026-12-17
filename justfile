@@ -39,7 +39,7 @@ loc:
 
 # Verify root go.mod keeps only github.com/descoped/llm-client/go as its runtime dependency.
 deps-check:
-    @extra=$(go list -m all | tail -n +2 | grep -v '^github.com/descoped/llm-client/go ' || true); \
+    @extra=$(GOWORK=off go list -m all | tail -n +2 | grep -v '^github.com/descoped/llm-client/go ' || true); \
     if [ -n "$extra" ]; then \
         echo "ERROR: unexpected root module dependency:"; \
         echo "$extra"; \

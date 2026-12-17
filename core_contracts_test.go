@@ -147,14 +147,14 @@ func TestConfigStrictDecodingAndTurnSchedule(t *testing.T) {
 			{"id": "oai", "kind": "openai"}
 		],
 		"profile_options": {
-			"anth": {"unary_deadline": "180s"}
+			"anth": {"unary_deadline": "180s", "awaiting_response": "45s", "stream_idle": "90s"}
 		},
 		"catalog": [
-			{"provider": "anthropic", "id": "claude-sonnet-4-6", "aliases": ["maker"], "context_window": 200000, "max_output": 8192, "capabilities": ["tool_use", "structured_outputs"]},
+			{"provider": "anthropic", "id": "claude-sonnet-4-6", "aliases": ["maker"], "context_window": 200000, "max_output": 8192, "capabilities": ["tool_use", "structured_outputs", "streaming"]},
 			{"provider": "openai", "id": "gpt-6-luna", "aliases": ["checker"], "context_window": 128000, "max_output": 4096, "capabilities": ["structured_outputs"]}
 		],
 		"roles": {
-			"maker": {"target": "maker", "max_tokens": 2048},
+			"maker": {"target": "maker", "max_tokens": 2048, "stream": true},
 			"checker": {"target": "checker", "max_tokens": 1024}
 		}
 	}`
@@ -165,8 +165,12 @@ func TestConfigStrictDecodingAndTurnSchedule(t *testing.T) {
 	if !rc.DistinctCheckerEnabled() {
 		t.Fatal("RequireDistinctChecker must default to true")
 	}
-	if rc.ProfileOptions["anth"].UnaryDeadline.Std() != 180*time.Second {
-		t.Fatalf("unexpected unary deadline: %v", rc.ProfileOptions["anth"].UnaryDeadline.Std())
+	po := rc.ProfileOptions["anth"]
+	if po.UnaryDeadline.Std() != 180*time.Second || po.AwaitingResponse.Std() != 45*time.Second || po.StreamIdle.Std() != 90*time.Second {
+		t.Fatalf("unexpected profile options: %+v", po)
+	}
+	if !rc.Roles["maker"].Stream || rc.Roles["checker"].Stream {
+		t.Fatalf("unexpected stream flags: maker=%v checker=%v", rc.Roles["maker"].Stream, rc.Roles["checker"].Stream)
 	}
 
 	// Unknown field rejection.

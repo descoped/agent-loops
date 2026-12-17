@@ -276,6 +276,7 @@ type TurnTarget struct {
 	ToolChoice      llmclient.ToolChoice
 	ResponseFormat  llmclient.ResponseFormat
 	PromptCaching   bool
+	Stream          bool
 }
 
 type RunRequest struct {
