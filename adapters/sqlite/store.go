@@ -142,12 +142,15 @@ type Store struct {
 	closeMu sync.RWMutex
 	closed  bool
 
+	// writeMu serializes writes within this process to avoid intra-process busy-wait
+	// retries; cross-process atomicity and contention rely on BEGIN IMMEDIATE and busy_timeout.
 	writeMu sync.Mutex
 }
 
 // Open opens (or creates) a SQLite database at dsn, configures WAL mode (for
 // file-backed databases) and per-connection PRAGMAs, and runs idempotent schema
-// migrations. Both filesystem paths and ":memory:" are supported.
+// migrations. Both filesystem paths and ":memory:" are supported; URI query
+// parameters such as read-only mode (mode=ro) require SQLite "file:..." URI syntax.
 func Open(ctx context.Context, dsn string, opts ...Option) (*Store, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -408,7 +411,7 @@ func (s *Store) Append(ctx context.Context, facts ...agentloops.Fact) error {
 		}
 		observed := ""
 		if !f.ObservedAt.IsZero() {
-			observed = f.ObservedAt.Format(time.RFC3339Nano)
+			observed = f.ObservedAt.UTC().Format(time.RFC3339Nano)
 		}
 		prepared[i] = preparedFact{
 			fact:         f,
@@ -589,7 +592,7 @@ func (s *Store) emitTrace(ctx context.Context, event agentloops.TraceEvent) erro
 	}
 	ts := ""
 	if !event.Timestamp.IsZero() {
-		ts = event.Timestamp.Format(time.RFC3339Nano)
+		ts = event.Timestamp.UTC().Format(time.RFC3339Nano)
 	}
 
 	s.closeMu.RLock()
