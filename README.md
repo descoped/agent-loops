@@ -10,7 +10,7 @@ Cloud-agnostic, local-first, serverless agent loop orchestrator in Go, built dir
 
 ## Packages
 
-- `github.com/descoped/agent-loops` — core types, ports, `Trusted`/`Untrusted` prompt framing, strict config decoding, `BudgetTracker` + `StartGuard` + `KillSwitch`, `ClaimRun`, `ApprovalCheckpoint`, `NewTypedTool`, fail-closed `Router`, append-only `RunLoop`, and `RunVerified` (Maker ≠ Checker).
+- `github.com/descoped/agent-loops` — core types, ports, `Trusted`/`Untrusted` prompt framing, strict config decoding, `BudgetTracker` + `StartGuard` + `KillSwitch`, `ClaimRun`, `ApprovalCheckpoint`, `NewTypedTool`, fail-closed `Router` (unary and opt-in streaming via `DispatchRoleStream`), append-only `RunLoop` (with opt-in `OnChunk` streaming and `AcceptUntrustedExec` lethal-trifecta startup lint), and `RunVerified` (Maker ≠ Checker).
 - `github.com/descoped/agent-loops/store` — zero-dep in-memory stores, local filesystem CAS `StateStore` (`O_CREATE|O_EXCL` lockfile + atomic rename), append-only JSONL `FactStore` & `TraceSink`, and `FileKillSwitch`.
 - `github.com/descoped/agent-loops/verify` — mechanical-first `Chain`, deterministic 0-token `FactVerifier`, and read-only-enforced LLM `Checker`.
 - `github.com/descoped/agent-loops/tools/workspace` — read-only `os.Root` workspace tools (`read_file`, `list_files`, `search_text`).

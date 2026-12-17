@@ -163,6 +163,13 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				target.Stream = target.Stream || rc.Stream
 			}
 		}
+		if target.Stream {
+			for _, c := range candidates {
+				if !c.Provider.CapabilitiesFor(c.CanonicalModel).Has(llmclient.CapabilityStreaming) {
+					return fail(StopError, fmt.Errorf("stream target %q lacks streaming capability", c.CanonicalModel))
+				}
+			}
+		}
 		if target.MaxTokens == 0 {
 			return fail(StopError, errors.New("max_tokens must be greater than zero"))
 		}

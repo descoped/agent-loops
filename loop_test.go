@@ -1577,6 +1577,53 @@ func TestLoopStreamingMidStreamCancelKillSwitchAndSlowConsumer(t *testing.T) {
 		}
 	})
 
+	t.Run("TurnTarget.Stream fails closed pre-dispatch when provider lacks CapabilityStreaming", func(t *testing.T) {
+		// SingleProvider lacking CapabilityStreaming.
+		sp := newStubProvider("oai", llmclient.ProviderKindOpenAI, llmclient.CapabilityBasicCompletion)
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: sp,
+			TurnSelector: agentloops.TurnSelectorFunc(func(_ context.Context, _ agentloops.TurnContext) (agentloops.TurnTarget, error) {
+				return agentloops.TurnTarget{ModelOrAlias: "m1", MaxTokens: 64, Stream: true}, nil
+			}),
+			Budget: agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "r-sp-nostream", Prompt: agentloops.Prompt{Task: "hi"}})
+		if res.StopReason != agentloops.StopError || res.Err == nil || !strings.Contains(res.Err.Error(), "streaming") {
+			t.Fatalf("expected pre-dispatch StopError for SingleProvider lacking streaming, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+		if len(sp.recordedCalls()) != 0 {
+			t.Fatalf("expected 0 provider calls, got %d", len(sp.recordedCalls()))
+		}
+
+		// Router direct model/alias target lacking CapabilityStreaming.
+		p1 := mustProfile(t, llmclient.ProviderProfileParams{ID: "p1", Kind: llmclient.ProviderKindOpenAI, Serves: []string{"m1"}})
+		rp := newStubProvider("p1", llmclient.ProviderKindOpenAI, llmclient.CapabilityBasicCompletion)
+		r, err := agentloops.NewRouterFromProviders(agentloops.RouterConfig{
+			Profiles: []*llmclient.ProviderProfile{p1},
+			Catalog: []llmclient.ModelSpec{{
+				Provider: "openai", ID: "m1", Aliases: []string{"direct-fast"},
+				ContextWindow: 32000, MaxOutput: 4096,
+				Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion),
+			}},
+			Roles: map[string]agentloops.RoleConfig{"worker": {Target: "m1"}},
+		}, map[string]llmclient.LlmProvider{"p1": rp}, nil, "r-direct")
+		if err != nil {
+			t.Fatalf("NewRouterFromProviders: %v", err)
+		}
+		res = agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			Router: r,
+			TurnSelector: agentloops.TurnSelectorFunc(func(_ context.Context, _ agentloops.TurnContext) (agentloops.TurnTarget, error) {
+				return agentloops.TurnTarget{ModelOrAlias: "direct-fast", MaxTokens: 64, Stream: true}, nil
+			}),
+			Budget: agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "r-alias-nostream", Prompt: agentloops.Prompt{Task: "hi"}})
+		if res.StopReason != agentloops.StopError || res.Err == nil || !strings.Contains(res.Err.Error(), "streaming") {
+			t.Fatalf("expected pre-dispatch StopError for direct alias lacking streaming, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+		if len(rp.recordedCalls()) != 0 {
+			t.Fatalf("expected 0 provider calls on direct alias rejection, got %d", len(rp.recordedCalls()))
+		}
+	})
+
 	t.Run("slow OnChunk consumer completes cleanly under short StreamIdle", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			writeSSE(w,
