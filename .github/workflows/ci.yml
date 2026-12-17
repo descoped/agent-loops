@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - '.golangci.yml'
+      - 'justfile'
+      - '.github/workflows/ci.yml'
+      - '!**/*.md'
+  pull_request:
+    branches: [main]
+    paths:
+      - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - '.golangci.yml'
+      - 'justfile'
+      - '.github/workflows/ci.yml'
+      - '!**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    name: Go (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: floor
+            go-version: ""
+            go-version-file: go.mod
+          - label: latest
+            go-version: stable
+            go-version-file: ""
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: ${{ matrix.go-version }}
+          go-version-file: ${{ matrix.go-version-file }}
+          cache-dependency-path: go.sum
+
+      - name: Check gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet and race-test
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Enforce root dependency and LOC ceilings
+        run: |
+          extra=$(go list -m all | tail -n +2 | grep -v '^github.com/descoped/llm-client/go ' || true)
+          if [ -n "$extra" ]; then
+            echo "Unexpected root module dependency:"
+            echo "$extra"
+            exit 1
+          fi
+          total=$(find . -maxdepth 1 -name '*.go' ! -name '*_test.go' -exec cat {} + | wc -l | tr -d ' ')
+          echo "Root non-test Go LOC: $total / 1500"
+          if [ "$total" -gt 1500 ]; then
+            echo "Root non-test Go LOC ($total) exceeds 1500-line ceiling"
+            exit 1
+          fi
+
+      - name: Run golangci-lint
+        if: matrix.label == 'latest'
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a  # v9.3.0
+        with:
+          version: v2.16.0
+          args: ./...
