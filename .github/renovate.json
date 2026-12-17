@@ -1,0 +1,65 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Dependency updates for Go modules and GitHub Actions. GitHub Actions stay pinned by commit SHA with version comments. Non-major updates arrive grouped after a three-day soak. The Go version floor in go.mod is a deliberate decision, not a dependency bump.",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    ":semanticCommits"
+  ],
+  "timezone": "Europe/Oslo",
+  "schedule": [
+    "before 6am on monday"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "packageRules": [
+    {
+      "description": "Digest and pin updates carry no release timestamp, so the soak does not apply.",
+      "matchUpdateTypes": [
+        "digest",
+        "pin"
+      ],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "Go version floor in go.mod is a deliberate decision; CI also tests stable.",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchDepTypes": [
+        "golang"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Group non-major Go dependency updates into one pull request.",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "non-major dependencies"
+    },
+    {
+      "description": "Keep GitHub Actions updates separate from Go library dependencies.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "GitHub Actions"
+    }
+  ],
+  "minimumReleaseAge": "3 days",
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": [
+      "before 6am on the first day of the month"
+    ],
+    "groupName": "lockfile maintenance",
+    "automerge": true,
+    "automergeType": "pr",
+    "platformAutomerge": false
+  }
+}

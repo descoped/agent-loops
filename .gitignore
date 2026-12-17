@@ -1,0 +1,21 @@
+# OS & editor
+.DS_Store
+.idea/
+*.iml
+.vscode/
+
+# Local secrets & environment
+.env
+.env.*
+secrets/
+
+# Local runtime state & SQLite artifacts
+*.db
+*.db-wal
+*.db-shm
+.agent-loops/
+
+# Go build & coverage artifacts
+bin/
+coverage.out
+*.test
