@@ -1,0 +1,633 @@
+package agentloops_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	agentloops "github.com/descoped/agent-loops"
+	llmclient "github.com/descoped/llm-client/go"
+)
+
+type stubProvider struct {
+	name       string
+	kind       llmclient.ProviderKind
+	caps       llmclient.CapabilitySet
+	minOut     uint32
+	mu         sync.Mutex
+	calls      []llmclient.LlmRequest
+	handler    func(ctx context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error)
+	closed     atomic.Bool
+	closeCount atomic.Int32
+}
+
+func newStubProvider(name string, kind llmclient.ProviderKind, caps ...llmclient.ProviderCapability) *stubProvider {
+	if len(caps) == 0 {
+		caps = []llmclient.ProviderCapability{
+			llmclient.CapabilityBasicCompletion,
+			llmclient.CapabilityToolUse,
+			llmclient.CapabilityStructuredOutputs,
+		}
+	}
+	return &stubProvider{name: name, kind: kind, caps: llmclient.NewCapabilitySet(caps...), minOut: 1}
+}
+
+func (p *stubProvider) Name() string                          { return p.name }
+func (p *stubProvider) Kind() llmclient.ProviderKind          { return p.kind }
+func (p *stubProvider) AuthMode() llmclient.ProviderAuthMode  { return llmclient.AuthModeUnspecified }
+func (p *stubProvider) Capabilities() llmclient.CapabilitySet { return p.caps.Clone() }
+func (p *stubProvider) CapabilitiesFor(_ string) llmclient.CapabilitySet {
+	return p.caps.Clone()
+}
+func (p *stubProvider) MinOutputTokens() uint32 { return p.minOut }
+func (p *stubProvider) Close() error {
+	p.closed.Store(true)
+	p.closeCount.Add(1)
+	return nil
+}
+func (p *stubProvider) ListModels(_ context.Context) ([]llmclient.ModelInfo, error) {
+	return nil, nil
+}
+func (p *stubProvider) DispatchStream(_ context.Context, _ llmclient.LlmRequest) (*llmclient.ChunkStream, error) {
+	return nil, llmclient.NewCapabilityUnsupportedError(llmclient.CapabilityStreaming)
+}
+func (p *stubProvider) Dispatch(ctx context.Context, req llmclient.LlmRequest) (*llmclient.LlmResponse, error) {
+	p.mu.Lock()
+	idx := len(p.calls)
+	p.calls = append(p.calls, req)
+	fn := p.handler
+	p.mu.Unlock()
+	if p.closed.Load() {
+		return nil, llmclient.NewConfigurationError("provider closed")
+	}
+	if fn == nil {
+		return &llmclient.LlmResponse{
+			Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "ok"}},
+			FinishReason: llmclient.FinishReasonEndTurn{},
+			Usage:        llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5},
+			ModelID:      req.Model,
+		}, nil
+	}
+	return fn(ctx, req, idx)
+}
+func (p *stubProvider) recordedCalls() []llmclient.LlmRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]llmclient.LlmRequest, len(p.calls))
+	copy(out, p.calls)
+	return out
+}
+
+type memTraceSink struct {
+	mu       sync.Mutex
+	events   []agentloops.TraceEvent
+	closed   atomic.Bool
+	closeErr error
+	emitHook func(ctx context.Context, ev agentloops.TraceEvent) error
+}
+
+func (s *memTraceSink) Emit(ctx context.Context, ev agentloops.TraceEvent) error {
+	if s.emitHook != nil {
+		if err := s.emitHook(ctx, ev); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	s.events = append(s.events, ev)
+	s.mu.Unlock()
+	return nil
+}
+func (s *memTraceSink) Close(_ context.Context) error {
+	s.closed.Store(true)
+	return s.closeErr
+}
+func (s *memTraceSink) snapshot() []agentloops.TraceEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]agentloops.TraceEvent, len(s.events))
+	copy(out, s.events)
+	return out
+}
+
+func mustProfile(t *testing.T, p llmclient.ProviderProfileParams) *llmclient.ProviderProfile {
+	t.Helper()
+	prof, err := llmclient.NewProviderProfile(p)
+	if err != nil {
+		t.Fatalf("NewProviderProfile(%q): %v", p.ID, err)
+	}
+	return prof
+}
+
+func strPtr(s string) *string { return &s }
+func boolPtr(b bool) *bool    { return &b }
+
+func TestNewRouterWithLoopbackObserverAndCloseWipesCreds(t *testing.T) {
+	const secretKey = "sk-test-secret-do-not-leak-98765"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secretKey {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Request-Id", "req-ada-1")
+		_, _ = w.Write([]byte(`{
+			"id":"chatcmpl-1",
+			"model":"ada-model",
+			"choices":[{"index":0,"message":{"role":"assistant","content":"hello from loopback"},"finish_reason":"stop"}],
+			"usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16}
+		}`))
+	}))
+	defer srv.Close()
+
+	prof := mustProfile(t, llmclient.ProviderProfileParams{
+		ID:      "local-oai",
+		Kind:    llmclient.ProviderKindOpenAICompatible,
+		BaseURL: strPtr(srv.URL),
+		Serves:  []string{"ada-model"},
+	})
+	cred, err := llmclient.NewAPIKeyCredential(secretKey)
+	if err != nil {
+		t.Fatalf("NewAPIKeyCredential: %v", err)
+	}
+	sink := &memTraceSink{}
+	cfg := agentloops.RouterConfig{
+		Profiles: []*llmclient.ProviderProfile{prof},
+		ProfileOptions: map[string]agentloops.ProfileClientConfig{
+			"local-oai": {UnaryDeadline: agentloops.Duration(5 * time.Second)},
+		},
+		Catalog: []llmclient.ModelSpec{
+			{
+				Provider:      "openai",
+				ID:            "ada-model",
+				Aliases:       []string{"fast"},
+				ContextWindow: 32000,
+				MaxOutput:     4096,
+				Capabilities:  llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse),
+			},
+		},
+		Roles: map[string]agentloops.RoleConfig{
+			"worker": {Target: "fast", MaxTokens: 512, RequireToolUse: true},
+		},
+	}
+
+	r, err := agentloops.NewRouter(cfg, map[string]*llmclient.ProviderCredential{"local-oai": cred}, sink, "run-obs-1")
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+
+	resp, kind, err := r.DispatchRole(context.Background(), "worker", llmclient.LlmRequest{
+		Messages:  []llmclient.Message{llmclient.UserMessage("hi")},
+		MaxTokens: 64,
+	}, 0)
+	if err != nil {
+		t.Fatalf("DispatchRole: %v", err)
+	}
+	if kind != llmclient.ProviderKindOpenAICompatible || resp.Text() != "hello from loopback" {
+		t.Fatalf("unexpected response: kind=%s text=%q", kind, resp.Text())
+	}
+
+	if err := r.Close(); err != nil {
+		t.Fatalf("Router.Close: %v", err)
+	}
+
+	// Verify observer events drained and contain zero secret material.
+	events := sink.snapshot()
+	var sawAttempt, sawCall bool
+	for _, ev := range events {
+		raw, _ := json.Marshal(ev)
+		if strings.Contains(string(raw), secretKey) {
+			t.Fatalf("trace event leaked credential: %s", raw)
+		}
+		if ev.Kind == agentloops.TraceLlmAttempt {
+			sawAttempt = true
+		}
+		if ev.Kind == agentloops.TraceLlmCall {
+			sawCall = true
+		}
+	}
+	if !sawAttempt || !sawCall {
+		t.Fatalf("expected llm_attempt and llm_call events, got %+v", events)
+	}
+
+	// After Close, dispatching must fail closed because provider was closed.
+	if _, _, err := r.DispatchRole(context.Background(), "worker", llmclient.LlmRequest{
+		Messages:  []llmclient.Message{llmclient.UserMessage("hi again")},
+		MaxTokens: 64,
+	}, 0); err == nil {
+		t.Fatal("expected error dispatching on closed router")
+	}
+
+	// Credential must have been wiped on Router.Close() (creating a provider with a closed cred fails).
+	if _, err := llmclient.CreateProvider(prof, cred, llmclient.DefaultClientOptions()); err == nil {
+		t.Fatal("expected error reusing wiped credential after Router.Close")
+	}
+}
+
+func TestNewRouterMissingCredentialAndPartialCleanup(t *testing.T) {
+	p1 := mustProfile(t, llmclient.ProviderProfileParams{ID: "p1", Kind: llmclient.ProviderKindOpenAI, Serves: []string{"m1"}})
+	p2 := mustProfile(t, llmclient.ProviderProfileParams{ID: "p2", Kind: llmclient.ProviderKindAnthropic, Serves: []string{"m2"}})
+	cred1, _ := llmclient.NewAPIKeyCredential("sk-test-1")
+	defer func() { _ = cred1.Close() }()
+
+	cfg := agentloops.RouterConfig{
+		Profiles: []*llmclient.ProviderProfile{p1, p2},
+		Catalog: []llmclient.ModelSpec{
+			{Provider: "openai", ID: "m1", ContextWindow: 8000, MaxOutput: 1000, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+			{Provider: "anthropic", ID: "m2", ContextWindow: 8000, MaxOutput: 1000, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+		},
+		Roles: map[string]agentloops.RoleConfig{"worker": {Target: "m1"}},
+	}
+	sink := &memTraceSink{}
+	_, err := agentloops.NewRouter(cfg, map[string]*llmclient.ProviderCredential{"p1": cred1}, sink, "run-missing")
+	if err == nil || !strings.Contains(err.Error(), "p2") {
+		t.Fatalf("expected missing credential error for p2, got: %v", err)
+	}
+}
+
+func TestNewRouterFromProvidersValidationMatrix(t *testing.T) {
+	pOAI := mustProfile(t, llmclient.ProviderProfileParams{ID: "oai", Kind: llmclient.ProviderKindOpenAI, Serves: []string{"m-oai"}})
+	pAnt := mustProfile(t, llmclient.ProviderProfileParams{ID: "ant", Kind: llmclient.ProviderKindAnthropic, Serves: []string{"m-ant"}})
+
+	baseCatalog := []llmclient.ModelSpec{
+		{
+			Provider: "openai", ID: "m-oai", Aliases: []string{"fast"},
+			ContextWindow: 64000, MaxOutput: 2048,
+			Capabilities:       llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse),
+			SupportedReasoning: []llmclient.ReasoningEffort{llmclient.ReasoningLow, llmclient.ReasoningMedium},
+		},
+		{
+			Provider: "anthropic", ID: "m-ant", Aliases: []string{"check"},
+			ContextWindow: 64000, MaxOutput: 0, // 0 skips max_output check
+			Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion),
+		},
+	}
+
+	t.Run("ambiguous routes refused", func(t *testing.T) {
+		dup1 := mustProfile(t, llmclient.ProviderProfileParams{ID: "oai-1", Kind: llmclient.ProviderKindOpenAI})
+		dup2 := mustProfile(t, llmclient.ProviderProfileParams{ID: "oai-2", Kind: llmclient.ProviderKindOpenAI})
+		cfg := agentloops.RouterConfig{
+			Profiles: []*llmclient.ProviderProfile{dup1, dup2},
+			Catalog:  baseCatalog,
+			Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "m-oai"}},
+		}
+		_, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{
+			"oai-1": newStubProvider("oai-1", llmclient.ProviderKindOpenAI),
+			"oai-2": newStubProvider("oai-2", llmclient.ProviderKindOpenAI),
+		}, nil, "r")
+		if err == nil {
+			t.Fatal("expected ambiguous route failure")
+		}
+	})
+
+	t.Run("no configured provider and unknown alias refused", func(t *testing.T) {
+		cfg := agentloops.RouterConfig{
+			Profiles: []*llmclient.ProviderProfile{pOAI},
+			Catalog:  baseCatalog,
+			Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "m-oai", Fallback: []string{"m-ant"}}},
+		}
+		if _, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{
+			"oai": newStubProvider("oai", llmclient.ProviderKindOpenAI),
+		}, nil, "r"); err == nil {
+			t.Fatal("expected failure for unconfigured fallback provider")
+		}
+
+		cfg.Roles["worker"] = agentloops.RoleConfig{Target: "nonexistent-alias"}
+		if _, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{
+			"oai": newStubProvider("oai", llmclient.ProviderKindOpenAI),
+		}, nil, "r"); err == nil {
+			t.Fatal("expected failure for unknown alias")
+		}
+	})
+
+	t.Run("supported reasoning and max_output validation", func(t *testing.T) {
+		provs := map[string]llmclient.LlmProvider{
+			"oai": newStubProvider("oai", llmclient.ProviderKindOpenAI),
+			"ant": newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion),
+		}
+		// Unsupported reasoning fails
+		cfg := agentloops.RouterConfig{
+			Profiles: []*llmclient.ProviderProfile{pOAI, pAnt},
+			Catalog:  baseCatalog,
+			Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "fast", ReasoningEffort: llmclient.ReasoningHigh}},
+		}
+		if _, err := agentloops.NewRouterFromProviders(cfg, provs, nil, "r"); err == nil {
+			t.Fatal("expected unsupported reasoning error")
+		}
+		// MaxTokens > MaxOutput fails
+		cfg.Roles["worker"] = agentloops.RoleConfig{Target: "fast", MaxTokens: 4096}
+		if _, err := agentloops.NewRouterFromProviders(cfg, provs, nil, "r"); err == nil {
+			t.Fatal("expected max_output exceeded error")
+		}
+		// MaxOutput == 0 skips check
+		cfg.Roles["worker"] = agentloops.RoleConfig{Target: "check", MaxTokens: 99999}
+		if _, err := agentloops.NewRouterFromProviders(cfg, provs, nil, "r"); err != nil {
+			t.Fatalf("expected MaxOutput==0 to skip check, got: %v", err)
+		}
+	})
+
+	t.Run("require_tool_use checked against provider capabilities", func(t *testing.T) {
+		cfg := agentloops.RouterConfig{
+			Profiles: []*llmclient.ProviderProfile{pAnt},
+			Catalog:  baseCatalog,
+			Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "m-ant", RequireToolUse: true}},
+		}
+		_, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{
+			"ant": newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion),
+		}, nil, "r")
+		if err == nil {
+			t.Fatal("expected error when provider lacks tool_use")
+		}
+	})
+
+	t.Run("zero observer events with ReplayProvider", func(t *testing.T) {
+		req := llmclient.LlmRequest{Model: "m-oai", Messages: []llmclient.Message{llmclient.UserMessage("ping")}, MaxTokens: 32}
+		digest, err := llmclient.RequestDigest(req)
+		if err != nil {
+			t.Fatalf("RequestDigest: %v", err)
+		}
+		replay := llmclient.NewReplayProvider(llmclient.ProviderKindOpenAI, llmclient.LlmCassette{
+			Scenario:     "router-replay",
+			Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse),
+			Entries: []llmclient.CassetteEntry{{
+				RequestDigest: digest,
+				Response: llmclient.LlmResponse{
+					Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "pong"}},
+					FinishReason: llmclient.FinishReasonEndTurn{},
+					Usage:        llmclient.TokenUsage{InputTokens: 5, OutputTokens: 2},
+					ModelID:      "m-oai",
+				},
+			}},
+		})
+		sink := &memTraceSink{}
+		cfg := agentloops.RouterConfig{
+			Profiles: []*llmclient.ProviderProfile{pOAI},
+			Catalog:  baseCatalog,
+			Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "fast", RequireToolUse: true}},
+		}
+		r, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{"oai": replay}, sink, "run-replay")
+		if err != nil {
+			t.Fatalf("NewRouterFromProviders: %v", err)
+		}
+		resp, _, err := r.DispatchRole(context.Background(), "worker", req, 0)
+		if err != nil || resp.Text() != "pong" {
+			t.Fatalf("unexpected replay result: resp=%v err=%v", resp, err)
+		}
+		if len(sink.snapshot()) != 0 {
+			t.Fatalf("expected 0 observer events for NewRouterFromProviders, got %d", len(sink.snapshot()))
+		}
+		_ = r.Close()
+	})
+}
+
+func TestRouterDistinctCheckerEnforcement(t *testing.T) {
+	pOAI := mustProfile(t, llmclient.ProviderProfileParams{ID: "oai", Kind: llmclient.ProviderKindOpenAI})
+	pAnt := mustProfile(t, llmclient.ProviderProfileParams{ID: "ant", Kind: llmclient.ProviderKindAnthropic})
+	catalog := []llmclient.ModelSpec{
+		{Provider: "openai", ID: "m-a", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+		{Provider: "openai", ID: "m-b", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+		{Provider: "anthropic", ID: "m-c", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+	}
+	provs := map[string]llmclient.LlmProvider{
+		"oai": newStubProvider("oai", llmclient.ProviderKindOpenAI),
+		"ant": newStubProvider("ant", llmclient.ProviderKindAnthropic),
+	}
+
+	// Default on: maker fallback overlapping checker fallback fails.
+	cfg := agentloops.RouterConfig{
+		Profiles: []*llmclient.ProviderProfile{pOAI, pAnt},
+		Catalog:  catalog,
+		Roles: map[string]agentloops.RoleConfig{
+			"maker":   {Target: "m-a", Fallback: []string{"m-b"}},
+			"checker": {Target: "m-c", Fallback: []string{"m-b"}},
+		},
+	}
+	if _, err := agentloops.NewRouterFromProviders(cfg, provs, nil, "r"); err == nil {
+		t.Fatal("expected distinct checker failure on shared fallback model")
+	}
+
+	// AuthoringRoles overlap with checker fails.
+	cfg.Roles = map[string]agentloops.RoleConfig{
+		"maker":   {Target: "m-a"},
+		"planner": {Target: "m-b", Fallback: []string{"m-c"}},
+		"checker": {Target: "m-c"},
+	}
+	cfg.AuthoringRoles = []string{"planner"}
+	if _, err := agentloops.NewRouterFromProviders(cfg, provs, nil, "r"); err == nil {
+		t.Fatal("expected distinct checker failure on authoring role fallback overlap")
+	}
+
+	// Missing authoring role fails.
+	cfg.AuthoringRoles = []string{"missing-author"}
+	if _, err := agentloops.NewRouterFromProviders(cfg, provs, nil, "r"); err == nil {
+		t.Fatal("expected error for missing authoring role")
+	}
+
+	// Opt-out with RequireDistinctChecker=false allows shared models.
+	cfg.AuthoringRoles = nil
+	cfg.RequireDistinctChecker = boolPtr(false)
+	cfg.Roles = map[string]agentloops.RoleConfig{
+		"maker":   {Target: "m-a"},
+		"checker": {Target: "m-a"},
+	}
+	if _, err := agentloops.NewRouterFromProviders(cfg, provs, nil, "r"); err != nil {
+		t.Fatalf("expected opt-out to succeed, got: %v", err)
+	}
+}
+
+func TestRouterExhaustive12KindFailoverMatrix(t *testing.T) {
+	p1 := mustProfile(t, llmclient.ProviderProfileParams{ID: "p1", Kind: llmclient.ProviderKindOpenAI, Serves: []string{"m1"}})
+	p2 := mustProfile(t, llmclient.ProviderProfileParams{ID: "p2", Kind: llmclient.ProviderKindAnthropic, Serves: []string{"m2"}})
+	catalog := []llmclient.ModelSpec{
+		{Provider: "openai", ID: "m1", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+		{Provider: "anthropic", ID: "m2", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+	}
+	cfg := agentloops.RouterConfig{
+		Profiles: []*llmclient.ProviderProfile{p1, p2},
+		Catalog:  catalog,
+		Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "m1", Fallback: []string{"m2"}}},
+	}
+
+	shouldFailover := map[llmclient.LlmProviderErrorKind]bool{
+		llmclient.ErrKindRateLimited:           true,
+		llmclient.ErrKindTransient:             true,
+		llmclient.ErrKindUpstreamTimeout:       true,
+		llmclient.ErrKindHTTP:                  true,
+		llmclient.ErrKindCancelled:             false,
+		llmclient.ErrKindConfiguration:         false,
+		llmclient.ErrKindCapabilityUnsupported: false,
+		llmclient.ErrKindContextExceeded:       false,
+		llmclient.ErrKindFiltered:              false,
+		llmclient.ErrKindStatus:                false,
+		llmclient.ErrKindParse:                 false,
+		llmclient.ErrKindInternal:              false,
+	}
+
+	for _, kind := range llmclient.AllLlmProviderErrorKinds() {
+		t.Run(string(kind), func(t *testing.T) {
+			primary := newStubProvider("p1", llmclient.ProviderKindOpenAI)
+			primary.handler = func(_ context.Context, _ llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+				return nil, &llmclient.LlmProviderError{Kind: kind, Message: "boom"}
+			}
+			fallback := newStubProvider("p2", llmclient.ProviderKindAnthropic)
+			sink := &memTraceSink{}
+			r, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{"p1": primary, "p2": fallback}, sink, "run-fo")
+			if err != nil {
+				t.Fatalf("NewRouterFromProviders: %v", err)
+			}
+			resp, gotKind, err := r.DispatchRole(context.Background(), "worker", llmclient.LlmRequest{
+				Messages: []llmclient.Message{llmclient.UserMessage("hi")}, MaxTokens: 32,
+			}, 0)
+			if shouldFailover[kind] {
+				if err != nil || gotKind != llmclient.ProviderKindAnthropic || resp == nil {
+					t.Fatalf("expected failover for %s, got resp=%v kind=%s err=%v", kind, resp, gotKind, err)
+				}
+				if len(fallback.recordedCalls()) != 1 {
+					t.Fatalf("expected fallback to be called once for %s", kind)
+				}
+				events := sink.snapshot()
+				if len(events) != 1 || events[0].Kind != agentloops.TraceRouteFallback {
+					t.Fatalf("expected TraceRouteFallback event, got %+v", events)
+				}
+			} else {
+				if err == nil {
+					t.Fatalf("expected error (no failover) for %s", kind)
+				}
+				if len(fallback.recordedCalls()) != 0 {
+					t.Fatalf("fallback must NOT be called for %s", kind)
+				}
+			}
+		})
+	}
+
+	t.Run("non-provider error never fails over", func(t *testing.T) {
+		primary := newStubProvider("p1", llmclient.ProviderKindOpenAI)
+		primary.handler = func(_ context.Context, _ llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+			return nil, errors.New("plain error")
+		}
+		fallback := newStubProvider("p2", llmclient.ProviderKindAnthropic)
+		r, _ := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{"p1": primary, "p2": fallback}, nil, "run-fo")
+		if _, _, err := r.DispatchRole(context.Background(), "worker", llmclient.LlmRequest{Messages: []llmclient.Message{llmclient.UserMessage("hi")}, MaxTokens: 32}, 0); err == nil {
+			t.Fatal("expected error")
+		}
+		if len(fallback.recordedCalls()) != 0 {
+			t.Fatal("non-provider error must not fail over")
+		}
+	})
+}
+
+func TestRouterFailoverTurn0VsTurnGt0AndOpenAICompatibleProfileID(t *testing.T) {
+	pCompat1 := mustProfile(t, llmclient.ProviderProfileParams{ID: "compat-1", Kind: llmclient.ProviderKindOpenAICompatible, BaseURL: strPtr("http://127.0.0.1:8001"), Serves: []string{"c1", "c1-alt"}})
+	pCompat2 := mustProfile(t, llmclient.ProviderProfileParams{ID: "compat-2", Kind: llmclient.ProviderKindOpenAICompatible, BaseURL: strPtr("http://127.0.0.1:8002"), Serves: []string{"c2"}})
+	pAnt := mustProfile(t, llmclient.ProviderProfileParams{ID: "ant", Kind: llmclient.ProviderKindAnthropic, Serves: []string{"a1"}})
+
+	catalog := []llmclient.ModelSpec{
+		{Provider: "openai", ID: "c1", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+		{Provider: "openai", ID: "c1-alt", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+		{Provider: "openai", ID: "c2", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+		{Provider: "anthropic", ID: "a1", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+	}
+	cfg := agentloops.RouterConfig{
+		Profiles: []*llmclient.ProviderProfile{pCompat1, pCompat2, pAnt},
+		Catalog:  catalog,
+		Roles: map[string]agentloops.RoleConfig{
+			"worker": {Target: "c1", Fallback: []string{"a1", "c2", "c1-alt"}},
+		},
+	}
+
+	c1Prov := newStubProvider("compat-1", llmclient.ProviderKindOpenAICompatible)
+	c1Prov.handler = func(_ context.Context, req llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+		if req.Model == "c1" {
+			return nil, llmclient.NewRateLimitedError(nil)
+		}
+		return &llmclient.LlmResponse{
+			Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "from-" + req.Model}},
+			FinishReason: llmclient.FinishReasonEndTurn{},
+			ModelID:      req.Model,
+		}, nil
+	}
+	c2Prov := newStubProvider("compat-2", llmclient.ProviderKindOpenAICompatible)
+	antProv := newStubProvider("ant", llmclient.ProviderKindAnthropic)
+
+	sink := &memTraceSink{}
+	r, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{
+		"compat-1": c1Prov, "compat-2": c2Prov, "ant": antProv,
+	}, sink, "run-turn")
+	if err != nil {
+		t.Fatalf("NewRouterFromProviders: %v", err)
+	}
+
+	// Turn > 0: must skip cross-vendor "a1" AND different-profile openai_compatible "c2", landing on "c1-alt" (same profile).
+	resp, kind, err := r.DispatchRole(context.Background(), "worker", llmclient.LlmRequest{
+		Messages: []llmclient.Message{llmclient.UserMessage("hi")}, MaxTokens: 32,
+	}, 2)
+	if err != nil {
+		t.Fatalf("turn>0 DispatchRole: %v", err)
+	}
+	if kind != llmclient.ProviderKindOpenAICompatible || resp.Text() != "from-c1-alt" {
+		t.Fatalf("expected same-profile fallback c1-alt, got kind=%s text=%q", kind, resp.Text())
+	}
+	if len(antProv.recordedCalls()) != 0 || len(c2Prov.recordedCalls()) != 0 {
+		t.Fatalf("cross-vendor and cross-profile fallbacks must be skipped on turn>0")
+	}
+
+	// Turn == 0: cross-vendor "a1" IS eligible.
+	resp0, kind0, err := r.DispatchRole(context.Background(), "worker", llmclient.LlmRequest{
+		Messages: []llmclient.Message{llmclient.UserMessage("hi")}, MaxTokens: 32,
+	}, 0)
+	if err != nil || kind0 != llmclient.ProviderKindAnthropic || resp0 == nil {
+		t.Fatalf("expected turn-0 cross-vendor fallback to anthropic, got resp=%v kind=%s err=%v", resp0, kind0, err)
+	}
+}
+
+func TestRouterObserverOverflowDropsWithoutBlocking(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"1","model":"m1","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+	}))
+	defer srv.Close()
+
+	block := make(chan struct{})
+	sink := &memTraceSink{
+		emitHook: func(_ context.Context, _ agentloops.TraceEvent) error {
+			<-block
+			return nil
+		},
+	}
+	prof := mustProfile(t, llmclient.ProviderProfileParams{
+		ID: "local", Kind: llmclient.ProviderKindOpenAICompatible, BaseURL: strPtr(srv.URL), Serves: []string{"m1"},
+	})
+	cfg := agentloops.RouterConfig{
+		Profiles: []*llmclient.ProviderProfile{prof},
+		Catalog:  []llmclient.ModelSpec{{Provider: "openai", ID: "m1", ContextWindow: 8000, MaxOutput: 1000, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)}},
+		Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "m1"}},
+	}
+	r, err := agentloops.NewRouter(cfg, nil, sink, "run-drop")
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+
+	// Each call produces 2 observer events (attempt + call); 150 calls = 300 events > 256 buffer.
+	for range 150 {
+		if _, _, err := r.DispatchRole(context.Background(), "worker", llmclient.LlmRequest{
+			Messages: []llmclient.Message{llmclient.UserMessage("hi")}, MaxTokens: 16,
+		}, 0); err != nil {
+			close(block)
+			t.Fatalf("DispatchRole: %v", err)
+		}
+	}
+	if r.TraceDropped() == 0 {
+		close(block)
+		t.Fatal("expected TraceDropped() > 0 when observer buffer overflows")
+	}
+	close(block)
+	if err := r.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}

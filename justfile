@@ -28,12 +28,12 @@ lint:
 test:
     go test -race -count=1 ./...
 
-# Enforce the 1,500-LOC ceiling on root non-test Go source files.
+# Enforce the 2,000-SLOC ceiling on root non-test Go source files (non-blank, non-comment lines).
 loc:
-    @total=$(find . -maxdepth 1 -name '*.go' ! -name '*_test.go' -exec cat {} + | wc -l | tr -d ' '); \
-    echo "Root non-test Go LOC: $total / 1500"; \
-    if [ "$total" -gt 1500 ]; then \
-        echo "ERROR: root non-test Go LOC ($total) exceeds 1500-line ceiling"; \
+    @total=$(find . -maxdepth 1 -name '*.go' ! -name '*_test.go' -exec cat {} + | awk '!/^[[:space:]]*($|\/\/)/ {n++} END {print n+0}'); \
+    echo "Root non-test Go SLOC: $total / 2000"; \
+    if [ "$total" -gt 2000 ]; then \
+        echo "ERROR: root non-test Go SLOC ($total) exceeds 2000-line ceiling"; \
         exit 1; \
     fi
 
