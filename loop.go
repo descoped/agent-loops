@@ -116,6 +116,8 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 	phase := TurnPhaseInitial
 	if isChecker {
 		phase = TurnPhaseChecker
+	} else if shared.Revision > 0 {
+		phase = TurnPhaseRevision
 	}
 	opaqueEntry := hasOpaqueBlocks(req.Messages)
 
@@ -126,7 +128,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		if r, ok := tracker.CheckTurn(isChecker); !ok {
 			return fail(r, nil)
 		}
-		tc := TurnContext{TurnIndex: turn, Phase: phase, ProviderKind: activeKind, ContextWindow: ctxWindow, Usage: tracker.Usage(), LastFinishReason: lastFinish, ConsecutiveToolErrors: toolErrs, LastModel: lastModel}
+		tc := TurnContext{TurnIndex: turn, Revision: shared.Revision, Phase: phase, ProviderKind: activeKind, ContextWindow: ctxWindow, Usage: tracker.Usage(), LastFinishReason: lastFinish, ConsecutiveToolErrors: toolErrs, LastModel: lastModel}
 		if cfg.Compactor != nil && turn > 0 && !finalizing {
 			compacted, err := cfg.Compactor.Compact(gctx, slices.Clone(convMsgs), tc)
 			if err != nil {
@@ -140,6 +142,9 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		target, err := cfg.TurnSelector.SelectTurn(gctx, tc)
 		if err != nil {
 			return fail(stopOrErr(), err)
+		}
+		if isChecker && cfg.Router != nil && cfg.Router.DistinctCheckerEnabled() && target.ModelOrAlias != cfg.Router.CheckerRole() {
+			return fail(StopError, fmt.Errorf("checker must use router checker role %q, got %q", cfg.Router.CheckerRole(), target.ModelOrAlias))
 		}
 		candidates, err := resolveLoopCandidates(cfg, target.ModelOrAlias, activeKind, activeProfile)
 		if err != nil {

@@ -289,8 +289,9 @@ type RunRequest struct {
 }
 
 type RunResult struct {
-	RunID        string
-	StopReason   StopReason
+	RunID      string
+	StopReason StopReason
+	// Artifact is valid only when StopReason is StopCompleted or StopNeedsApproval.
 	Artifact     Artifact
 	Verdicts     []Verdict
 	Messages     []llmclient.Message

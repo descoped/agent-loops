@@ -9,7 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Initial Go 1.26+ repository foundation, `justfile`, `golangci-lint` configuration, and GitHub Actions CI and review workflows.
+- Core contracts (`StopReason`, `Access`, `Budget`/`Reserve`, `Prompt` `Trusted`/`Untrusted` framing, strict JSON config decoding, `BudgetTracker`, `StartGuard`, `ClaimRun`, `ApprovalCheckpoint`/`CheckResume`, and `NewTypedTool`).
+- Zero-dependency stores (`store/`: memory, local FS CAS with `O_CREATE|O_EXCL` lockfiles, JSONL fact/trace stores, file kill switch) and read-only `os.Root` workspace tools (`tools/workspace/`).
 - Fail-closed multi-profile `Router` (`NewRouter`, `NewRouterFromProviders`, startup validation, distinct-checker enforcement, bounded observer bridge, and 12-kind failover matrix) and bounded append-only `RunLoop` (structured/coerced finalize turns, compaction, tool resilience, guards, and cassette replay).
+- Maker ≠ Checker orchestration (`RunVerified`), mechanical-first `verify.Chain`, deterministic `verify.FactVerifier`, read-only-enforced `verify.Checker`, and offline replay-cassette example (`examples/fact_checked_digest`).
 
 ### Changed
 - Calibrated the root `loc` gate in `justfile` and CI from 1,500 raw lines to 2,000 non-blank, non-comment SLOC so doc comments are not penalized while keeping the core router and loop cleanly in root `package agentloops` without `internal/` indirection.

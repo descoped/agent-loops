@@ -1,0 +1,162 @@
+{
+  "scenario": "fact-checked-digest-openai",
+  "capabilities": [
+    "structured_outputs",
+    "tool_use"
+  ],
+  "entries": [
+    {
+      "request_digest": "37ae6355ca3370421580ec3e3f28af0c0dab581c1d90f0d8cffc559a9c9db022",
+      "response": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "Found unverified citation fact-999."
+          }
+        ],
+        "finish_reason": {
+          "kind": "end_turn"
+        },
+        "usage": {
+          "input_tokens": 140,
+          "output_tokens": 20,
+          "cached_tokens": 0
+        },
+        "model_id": "gpt-5.4"
+      }
+    },
+    {
+      "request_digest": "1f5c28fe2dacf23fe352b303ac54a4e6bcc470e3eee8d63c7f2fe2d406420282",
+      "response": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "{\"passed\":false,\"summary\":\"unverified claim\",\"issues\":[{\"severity\":\"error\",\"code\":\"unsupported_claim\",\"message\":\"Remove unverified claim and cite fact-2 for offline replay tests.\",\"evidence_ref\":\"fact-999\"}]}"
+          }
+        ],
+        "finish_reason": {
+          "kind": "end_turn"
+        },
+        "usage": {
+          "input_tokens": 165,
+          "output_tokens": 42,
+          "cached_tokens": 0
+        },
+        "model_id": "gpt-5.4",
+        "upstream_route": {
+          "settled_cost_usd": "0.0011"
+        }
+      }
+    },
+    {
+      "request_digest": "84b65a72db63796f7524d583a06af95ffa86ef4a43c384e47af0353d15a37214",
+      "response": {
+        "content": [
+          {
+            "kind": "tool_use",
+            "id": "call-read-2",
+            "name": "read_file",
+            "input": {
+              "path": "notes.md"
+            }
+          }
+        ],
+        "finish_reason": {
+          "kind": "tool_use"
+        },
+        "usage": {
+          "input_tokens": 190,
+          "output_tokens": 24,
+          "cached_tokens": 0
+        },
+        "model_id": "gpt-5.4-mini"
+      }
+    },
+    {
+      "request_digest": "aeb2f956e54956c05876bbce90a49abff872376432ca8579d87ebf3580211be8",
+      "response": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "Revised digest using only verified facts fact-1 and fact-2."
+          }
+        ],
+        "finish_reason": {
+          "kind": "end_turn"
+        },
+        "usage": {
+          "input_tokens": 230,
+          "output_tokens": 26,
+          "cached_tokens": 0
+        },
+        "model_id": "gpt-5.4-mini"
+      }
+    },
+    {
+      "request_digest": "c4e2460808c313062ce1ef7dbf3639519adf574e11d632c355f9237607038a75",
+      "response": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "{\"content\":\"# Weekly Digest\\n\\n- Release v0.1.0 completed core loop and zero-dep store milestones (fact-1).\\n- All integration tests execute offline via replay cassettes (fact-2).\\n\",\"citations\":[\"fact-1\",\"fact-2\"]}"
+          }
+        ],
+        "finish_reason": {
+          "kind": "end_turn"
+        },
+        "usage": {
+          "input_tokens": 260,
+          "output_tokens": 52,
+          "cached_tokens": 0
+        },
+        "model_id": "gpt-5.4-mini",
+        "upstream_route": {
+          "settled_cost_usd": "0.0009"
+        }
+      }
+    },
+    {
+      "request_digest": "e9cea908d0d91050cf2c5c773a75fce6a46e36b51874df9652c2e873c479b2a4",
+      "response": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "All claims match fact-1 and fact-2."
+          }
+        ],
+        "finish_reason": {
+          "kind": "end_turn"
+        },
+        "usage": {
+          "input_tokens": 160,
+          "output_tokens": 18,
+          "cached_tokens": 0
+        },
+        "model_id": "gpt-5.4"
+      }
+    },
+    {
+      "request_digest": "92f9ab2d5bc52ddfab166229c7bd503cb805bf3b6bfca255df4cbdf710299f13",
+      "response": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "{\"passed\":true,\"summary\":\"all claims grounded in cited facts\",\"issues\":[]}"
+          }
+        ],
+        "finish_reason": {
+          "kind": "end_turn"
+        },
+        "usage": {
+          "input_tokens": 185,
+          "output_tokens": 28,
+          "cached_tokens": 0
+        },
+        "model_id": "gpt-5.4",
+        "upstream_route": {
+          "settled_cost_usd": "0.0011"
+        }
+      }
+    }
+  ]
+}
