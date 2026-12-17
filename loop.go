@@ -1,0 +1,512 @@
+package agentloops
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	llmclient "github.com/descoped/llm-client/go"
+)
+
+const (
+	finalizeUserPrompt = "Return the final artifact."
+	truncatedMarker    = "\n...[truncated]"
+)
+
+// LoopConfig configures a bounded append-only agent loop.
+type LoopConfig struct {
+	Name           string
+	Router         *Router
+	SingleProvider llmclient.LlmProvider
+	TurnSelector   TurnSelector
+	Tools          []Tool
+	ArtifactSchema *ArtifactSchema
+	Budget         Budget
+	KillSwitch     KillSwitch
+	TraceSink      TraceSink
+	TraceRequired  bool
+	Compactor      ContextCompactor
+}
+
+// RunLoop executes a bounded append-only tool/finalize loop and returns a RunResult.
+func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	fail := func(r StopReason, err error) RunResult { res.StopReason, res.Err = r, err; return res }
+	res.RunID = req.RunID
+	toolMap, sysMsg, convMsgs, err := prepareLoop(cfg, req)
+	if err != nil {
+		return fail(StopError, err)
+	}
+	shared, isShared := SharedRunFromContext(ctx)
+	tracker := cmp.Or(shared.Tracker, NewBudgetTracker(cfg.Budget))
+	runID, threadID, sink, ks, isChecker, gctx := cmp.Or(shared.RunID, req.RunID), cmp.Or(shared.ThreadID, req.ThreadID), cfg.TraceSink, cfg.KillSwitch, shared.IsChecker, ctx
+	if shared.TraceSink != nil {
+		sink = shared.TraceSink
+	}
+	if shared.KillSwitch != nil {
+		ks = shared.KillSwitch
+	}
+	var stopGuard func()
+	if !isShared {
+		gctx, _, stopGuard = StartGuard(ctx, cfg.Budget, ks)
+	}
+	emitWith := func(emitCtx context.Context, ev TraceEvent) {
+		if sink != nil {
+			ev.RunID, ev.ThreadID, ev.Timestamp = runID, threadID, time.Now().UTC()
+			_ = sink.Emit(emitCtx, ev)
+		}
+	}
+	emit := func(ev TraceEvent) { emitWith(gctx, ev) }
+	if !isShared {
+		emit(TraceEvent{Kind: TraceRunStart, Message: cfg.Name})
+	}
+	var activeKind llmclient.ProviderKind
+	var activeProfile, coerceTool, lastModel string
+	var toolDefs []llmclient.ToolDefinition
+	var ctxWindow, prevConvTokens uint64
+	var lastFinish llmclient.FinishReason
+	sysAccounted, accountedMsgs, toolErrs, retriedTrunc, finalizing, finalizeCoerced := false, 0, 0, false, false, false
+	allMsgs := func() []llmclient.Message {
+		if sysMsg == nil {
+			return slices.Clone(convMsgs)
+		}
+		return append([]llmclient.Message{*sysMsg}, convMsgs...)
+	}
+	defer func() {
+		res.RunID, res.Usage, res.Messages, res.ProviderKind, res.ProfileID = runID, tracker.Usage(), allMsgs(), activeKind, activeProfile
+		if cfg.Router != nil {
+			res.TraceDropped = cfg.Router.TraceDropped()
+		}
+		if !isShared {
+			endCtx, endCancel := context.WithTimeout(context.WithoutCancel(gctx), 5*time.Second)
+			u := res.Usage
+			emitWith(endCtx, TraceEvent{Kind: TraceRunEnd, StopReason: res.StopReason, Usage: &u})
+			endCancel()
+			stopGuard()
+			if ferr := FlushTrace(ctx, sink); ferr != nil && cfg.TraceRequired && res.StopReason == StopCompleted {
+				res.StopReason, res.Err = StopError, fmt.Errorf("flush trace: %w", ferr)
+			}
+		}
+	}()
+
+	stopOrErr := func() StopReason {
+		if r, ok := StopReasonFromContext(gctx); ok {
+			return r
+		}
+		return StopError
+	}
+	checkLive := func(turn int) (StopReason, error, bool) {
+		if r, ok := StopReasonFromContext(gctx); ok {
+			return r, context.Cause(gctx), true
+		}
+		if st, halted := CheckKillSwitch(gctx, ks); halted {
+			emit(TraceEvent{TurnIndex: turn, Kind: TraceKillSwitch, StopReason: StopKillSwitched, Message: st.Reason})
+			return StopKillSwitched, fmt.Errorf("%w: %s", ErrKilled, st.Reason), true
+		}
+		return "", nil, false
+	}
+	phase := TurnPhaseInitial
+	if isChecker {
+		phase = TurnPhaseChecker
+	}
+	opaqueEntry := hasOpaqueBlocks(req.Messages)
+
+	for turn := 0; ; turn++ {
+		if r, err, stopped := checkLive(turn); stopped {
+			return fail(r, err)
+		}
+		if r, ok := tracker.CheckTurn(isChecker); !ok {
+			return fail(r, nil)
+		}
+		tc := TurnContext{TurnIndex: turn, Phase: phase, ProviderKind: activeKind, ContextWindow: ctxWindow, Usage: tracker.Usage(), LastFinishReason: lastFinish, ConsecutiveToolErrors: toolErrs, LastModel: lastModel}
+		if cfg.Compactor != nil && turn > 0 && !finalizing {
+			compacted, err := cfg.Compactor.Compact(gctx, slices.Clone(convMsgs), tc)
+			if err != nil {
+				return fail(stopOrErr(), err)
+			}
+			if compacted != nil {
+				convMsgs, prevConvTokens, sysAccounted, accountedMsgs = stripThinking(compacted), 0, false, 0
+				emit(TraceEvent{TurnIndex: turn, Kind: TraceCompaction, ProviderKind: activeKind})
+			}
+		}
+		target, err := cfg.TurnSelector.SelectTurn(gctx, tc)
+		if err != nil {
+			return fail(stopOrErr(), err)
+		}
+		candidates, err := resolveLoopCandidates(cfg, target.ModelOrAlias, activeKind, activeProfile)
+		if err != nil {
+			return fail(StopError, err)
+		}
+		route := candidates[0]
+		if turn == 0 {
+			if opaqueEntry || req.MessagesProviderKind != "" {
+				if req.MessagesProviderKind == "" || !sameFamily(route, req.MessagesProviderKind, req.MessagesProfileID) {
+					return fail(StopError, fmt.Errorf("messages provider (%q/%q) does not match turn-0 route (%q/%q)", req.MessagesProviderKind, req.MessagesProfileID, route.ProviderKind, route.ProfileID))
+				}
+				activeKind, activeProfile = route.ProviderKind, route.ProfileID
+				if cfg.Router != nil {
+					candidates, err = cfg.Router.resolveCandidates(target.ModelOrAlias, activeKind, activeProfile)
+					if err != nil {
+						return fail(StopError, err)
+					}
+					route = candidates[0]
+				}
+			}
+			for _, t := range cfg.Tools {
+				toolDefs = append(toolDefs, t.Definition())
+			}
+			if cfg.ArtifactSchema != nil && slices.ContainsFunc(candidates, func(c ResolvedRoute) bool {
+				return !c.Provider.CapabilitiesFor(c.CanonicalModel).Has(llmclient.CapabilityStructuredOutputs)
+			}) {
+				name := strings.TrimSpace(cfg.ArtifactSchema.Name)
+				if _, dup := toolMap[name]; dup {
+					return fail(StopError, fmt.Errorf("artifact finalize tool %q collides with registered tool", name))
+				}
+				def, _ := llmclient.CoerceViaToolUse(name, cmp.Or(strings.TrimSpace(cfg.ArtifactSchema.Description), "Return the final structured artifact."), cfg.ArtifactSchema.Schema)
+				toolDefs, coerceTool = append(toolDefs, def), name
+			}
+		}
+		if finalizing {
+			if route.Provider.CapabilitiesFor(route.CanonicalModel).Has(llmclient.CapabilityStructuredOutputs) {
+				finalizeCoerced = false
+				target.ResponseFormat, target.ToolChoice = llmclient.ResponseFormatJSONSchema{Name: cfg.ArtifactSchema.Name, Schema: cfg.ArtifactSchema.Schema}, llmclient.ToolChoiceNone{}
+			} else if coerceTool != "" {
+				finalizeCoerced = true
+				target.ResponseFormat, target.ToolChoice = nil, llmclient.ToolChoiceTool{Name: coerceTool}
+			} else {
+				return fail(StopError, fmt.Errorf("finalize model %q lacks structured_outputs capability", route.CanonicalModel))
+			}
+		}
+		if cfg.Router != nil {
+			if rc, ok := cfg.Router.RoleConfig(target.ModelOrAlias); ok {
+				target.MaxTokens = cmp.Or(target.MaxTokens, rc.MaxTokens)
+				target.ReasoningEffort = cmp.Or(target.ReasoningEffort, rc.ReasoningEffort)
+			}
+		}
+		if target.MaxTokens == 0 {
+			return fail(StopError, errors.New("max_tokens must be greater than zero"))
+		}
+		appended := encodedBytes(convMsgs[accountedMsgs:]...)
+		if !sysAccounted && sysMsg != nil {
+			appended += encodedBytes(*sysMsg)
+		}
+		clamped, ok := tracker.ClampMaxTokens(target.MaxTokens, prevConvTokens, appended, route.Provider.MinOutputTokens(), isChecker)
+		if !ok {
+			return fail(StopMaxTokens, errors.New("token budget insufficient for next turn"))
+		}
+		var reasoning *llmclient.ReasoningEffort
+		if target.ReasoningEffort != "" {
+			re := target.ReasoningEffort
+			reasoning = &re
+		}
+		llmReq := llmclient.LlmRequest{
+			Model: route.CanonicalModel, Messages: allMsgs(), MaxTokens: clamped, Tools: slices.Clone(toolDefs),
+			ToolChoice: target.ToolChoice, ResponseFormat: target.ResponseFormat, Sampling: target.Sampling, Reasoning: reasoning, PromptCaching: target.PromptCaching,
+		}
+		emit(TraceEvent{TurnIndex: turn, Kind: TraceTurnStart, Model: route.CanonicalModel, ProviderKind: route.ProviderKind})
+		var resp *llmclient.LlmResponse
+		used := route
+		if cfg.Router != nil {
+			resp, used, err = cfg.Router.dispatchCandidates(gctx, candidates, llmReq, turn)
+		} else {
+			resp, err = cfg.SingleProvider.Dispatch(gctx, llmReq)
+		}
+		if err != nil {
+			return fail(stopOrErr(), err)
+		}
+		if activeKind == "" {
+			activeKind, activeProfile = used.ProviderKind, used.ProfileID
+		}
+		ctxWindow = cmp.Or(used.Spec.ContextWindow, ctxWindow)
+		tracker.RecordTurn(resp.Usage)
+		prevConvTokens = resp.Usage.InputTokens + resp.Usage.OutputTokens
+		convMsgs = append(convMsgs, resp.ToAssistantMessage())
+		sysAccounted, accountedMsgs = true, len(convMsgs)
+		lastFinish, lastModel = resp.FinishReason, cmp.Or(strings.TrimSpace(resp.ModelID), used.CanonicalModel)
+		u := tracker.Usage()
+		endEv := TraceEvent{TurnIndex: turn, Kind: TraceTurnEnd, Model: lastModel, ProviderKind: used.ProviderKind, Usage: &u}
+		if resp.UpstreamRoute != nil && resp.UpstreamRoute.SettledCostUSD != nil {
+			endEv.SettledCostUSD = *resp.UpstreamRoute.SettledCostUSD
+		}
+		if fr, ok := resp.FinishReason.(llmclient.FinishReasonFiltered); ok && fr.Reason != nil {
+			endEv.Details = map[string]any{"safety_category": fr.Reason.SafetyCategoryKind()}
+		}
+		emit(endEv)
+
+		switch fr := resp.FinishReason.(type) {
+		case llmclient.FinishReasonFiltered:
+			return fail(StopError, fmt.Errorf("response filtered: %v", fr.Reason))
+		case llmclient.FinishReasonMaxTokens:
+			if uses := resp.ToolUses(); !finalizing && len(uses) > 0 && !retriedTrunc {
+				retriedTrunc, phase = true, TurnPhaseToolFollowup
+				blocks := make([]llmclient.ToolResultBlock, len(uses))
+				for i, tu := range uses {
+					blocks[i] = llmclient.ToolResultBlock{ToolUseID: tu.ID, Output: "tool call truncated by max_tokens; retry concisely", IsError: true}
+				}
+				msg, mErr := llmclient.ToolResultsMessage(blocks...)
+				if mErr != nil {
+					return fail(StopError, mErr)
+				}
+				convMsgs = append(convMsgs, msg)
+				continue
+			}
+			return fail(StopMaxTokens, nil)
+		case llmclient.FinishReasonToolUse:
+			if finalizing && finalizeCoerced {
+				res.StopReason, res.Artifact, res.Err = extractArtifact(resp, cfg.ArtifactSchema, coerceTool)
+				return res
+			}
+			uses := resp.ToolUses()
+			if len(uses) == 0 {
+				return fail(StopError, errors.New("tool_use finish reason with no tool_use blocks"))
+			}
+			results, errs := make([]llmclient.ToolResultBlock, 0, len(uses)), 0
+			for _, call := range uses {
+				if r, err, stopped := checkLive(turn); stopped {
+					return fail(r, err)
+				}
+				if coerceTool != "" && call.Name == coerceTool {
+					res.StopReason, res.Artifact, res.Err = extractArtifact(resp, cfg.ArtifactSchema, coerceTool)
+					return res
+				}
+				if !tracker.RecordToolCall() {
+					return fail(StopMaxTurns, errors.New("max tool calls reached"))
+				}
+				tool, ok := toolMap[call.Name]
+				if !ok {
+					errs++
+					results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: fmt.Sprintf("unknown tool %q", call.Name), IsError: true})
+					continue
+				}
+				rawIn, mErr := json.RawMessage(`{}`), error(nil)
+				if call.Input != nil {
+					rawIn, mErr = json.Marshal(call.Input)
+				}
+				if mErr != nil {
+					errs++
+					results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: fmt.Sprintf("invalid tool input JSON: %v", mErr), IsError: true})
+					continue
+				}
+				emit(TraceEvent{TurnIndex: turn, Kind: TraceToolStart, ToolName: call.Name})
+				tctx, cancel := gctx, context.CancelFunc(func() {})
+				if timeout := EffectiveToolTimeout(gctx, cfg.Budget); timeout > 0 {
+					tctx, cancel = context.WithTimeout(gctx, timeout)
+				}
+				out, tErr := tool.Execute(tctx, rawIn)
+				toolTimedOut := tErr != nil && gctx.Err() == nil && errors.Is(tctx.Err(), context.DeadlineExceeded)
+				cancel()
+				emit(TraceEvent{TurnIndex: turn, Kind: TraceToolEnd, ToolName: call.Name})
+				if tErr != nil {
+					if toolTimedOut {
+						errs++
+						results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: "tool timed out", IsError: true})
+						continue
+					}
+					return fail(stopOrErr(), fmt.Errorf("tool %q: %w", call.Name, tErr))
+				}
+				if out.IsError {
+					errs++
+				}
+				results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: truncateToolOutput(out.Content, cfg.Budget.EffectiveMaxToolOutputBytes()), IsError: out.IsError})
+			}
+			msg, mErr := llmclient.ToolResultsMessage(results...)
+			if mErr != nil {
+				return fail(StopError, mErr)
+			}
+			convMsgs, phase = append(convMsgs, msg), TurnPhaseToolFollowup
+			if errs > 0 {
+				toolErrs += errs
+			} else {
+				toolErrs = 0
+			}
+		case llmclient.FinishReasonEndTurn, llmclient.FinishReasonStopSequence:
+			if cfg.ArtifactSchema == nil {
+				res.StopReason, res.Artifact = StopCompleted, Artifact{Format: "text", Content: resp.Text()}
+				return res
+			}
+			if !finalizing {
+				finalizing, phase = true, TurnPhaseFinalize
+				convMsgs = append(convMsgs, llmclient.UserMessage(finalizeUserPrompt))
+				continue
+			}
+			finCoerce := ""
+			if finalizeCoerced {
+				finCoerce = coerceTool
+			}
+			res.StopReason, res.Artifact, res.Err = extractArtifact(resp, cfg.ArtifactSchema, finCoerce)
+			return res
+		default:
+			return fail(StopError, fmt.Errorf("unexpected finish reason %T", resp.FinishReason))
+		}
+	}
+}
+
+func prepareLoop(cfg LoopConfig, req RunRequest) (map[string]Tool, *llmclient.Message, []llmclient.Message, error) {
+	if strings.TrimSpace(req.RunID) == "" || (cfg.Router == nil) == (cfg.SingleProvider == nil) || cfg.TurnSelector == nil {
+		return nil, nil, nil, errors.New("RunLoop requires run_id, TurnSelector, and exactly one of Router or SingleProvider")
+	}
+	if err := validateBudget(cfg.Budget); err != nil {
+		return nil, nil, nil, err
+	}
+	if cfg.ArtifactSchema != nil && (strings.TrimSpace(cfg.ArtifactSchema.Name) == "" || cfg.ArtifactSchema.Schema == nil) {
+		return nil, nil, nil, errors.New("ArtifactSchema requires non-empty name and schema")
+	}
+	tools := make(map[string]Tool, len(cfg.Tools))
+	for _, t := range cfg.Tools {
+		if t == nil || strings.TrimSpace(t.Definition().Name) == "" {
+			return nil, nil, nil, errors.New("tools must be non-nil with non-empty names")
+		}
+		name := strings.TrimSpace(t.Definition().Name)
+		if _, dup := tools[name]; dup {
+			return nil, nil, nil, fmt.Errorf("duplicate tool name %q", name)
+		}
+		tools[name] = t
+	}
+	var sys *llmclient.Message
+	conv := slices.Clone(req.Messages)
+	if len(conv) > 0 && conv[0].Role == llmclient.RoleSystem {
+		s := conv[0]
+		sys, conv = &s, conv[1:]
+	} else if !req.Prompt.Instructions.IsEmpty() {
+		s := llmclient.SystemMessage(req.Prompt.Instructions.String())
+		sys = &s
+	}
+	if len(conv) == 0 || strings.TrimSpace(req.Prompt.Task) != "" || len(req.Prompt.Context) > 0 {
+		built, err := req.Prompt.BuildMessages()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for _, m := range built {
+			if m.Role != llmclient.RoleSystem {
+				conv = append(conv, m)
+			}
+		}
+	}
+	if len(conv) == 0 || slices.ContainsFunc(conv, func(m llmclient.Message) bool { return m.Role == llmclient.RoleSystem }) {
+		return nil, nil, nil, errors.New("conversation requires non-system messages and allows system message only at index 0")
+	}
+	return tools, sys, conv, nil
+}
+
+func resolveLoopCandidates(cfg LoopConfig, modelOrAlias string, activeKind llmclient.ProviderKind, activeProfile string) ([]ResolvedRoute, error) {
+	if cfg.Router != nil {
+		return cfg.Router.resolveCandidates(modelOrAlias, activeKind, activeProfile)
+	}
+	if strings.TrimSpace(modelOrAlias) == "" {
+		return nil, errors.New("model_or_alias must not be empty")
+	}
+	r := ResolvedRoute{CanonicalModel: modelOrAlias, ProviderKind: cfg.SingleProvider.Kind(), Provider: cfg.SingleProvider}
+	if activeKind != "" && !sameFamily(r, activeKind, activeProfile) {
+		return nil, fmt.Errorf("mid-conversation provider switch (%q -> %q) forbidden", activeKind, r.ProviderKind)
+	}
+	return []ResolvedRoute{r}, nil
+}
+
+func encodedBytes(msgs ...llmclient.Message) int {
+	n := 0
+	for _, m := range msgs {
+		b, _ := json.Marshal(m)
+		n += len(b)
+	}
+	return n
+}
+
+func extractArtifact(resp *llmclient.LlmResponse, schema *ArtifactSchema, coerceTool string) (StopReason, Artifact, error) {
+	raw := []byte(resp.Text())
+	if coerceTool != "" {
+		extracted, err := llmclient.ExtractCoercedResponse(resp, coerceTool)
+		if err != nil {
+			return StopError, Artifact{}, fmt.Errorf("extract coerced artifact: %w", err)
+		}
+		if raw, err = json.Marshal(extracted); err != nil {
+			return StopError, Artifact{}, err
+		}
+	}
+	if !json.Valid(raw) {
+		return StopError, Artifact{}, errors.New("finalize response is not valid JSON")
+	}
+	format := cmp.Or(strings.TrimSpace(schema.Format), "json")
+	var probe map[string]any
+	if json.Unmarshal(raw, &probe) == nil {
+		if c, ok := probe["content"].(string); ok && onlyArtifactKeys(probe) {
+			var art Artifact
+			_ = json.Unmarshal(raw, &art)
+			art.Content, art.Format = c, format
+			return StopCompleted, art, nil
+		}
+	}
+	return StopCompleted, Artifact{Format: format, Content: string(raw)}, nil
+}
+
+func onlyArtifactKeys(m map[string]any) bool {
+	for k := range m {
+		if k != "content" && k != "citations" && k != "metadata" && k != "format" {
+			return false
+		}
+	}
+	return true
+}
+
+func hasOpaqueBlocks(msgs []llmclient.Message) bool {
+	for _, m := range msgs {
+		for _, block := range m.Content {
+			switch b := block.(type) {
+			case llmclient.ThinkingBlock, llmclient.RedactedThinkingBlock:
+				return true
+			case llmclient.ToolUseBlock:
+				if b.Signature != nil && *b.Signature != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func stripThinking(msgs []llmclient.Message) []llmclient.Message {
+	out := make([]llmclient.Message, 0, len(msgs))
+	for _, m := range msgs {
+		var blocks []llmclient.ContentBlock
+		for _, block := range m.Content {
+			switch b := block.(type) {
+			case llmclient.ThinkingBlock, llmclient.RedactedThinkingBlock:
+			case llmclient.ToolUseBlock:
+				b.Signature = nil
+				blocks = append(blocks, b)
+			default:
+				blocks = append(blocks, block)
+			}
+		}
+		if len(blocks) == 0 {
+			continue
+		}
+		if m.Role == llmclient.RoleUser && len(out) > 0 && out[len(out)-1].Role == llmclient.RoleUser {
+			out[len(out)-1].Content = append(out[len(out)-1].Content, blocks...)
+			continue
+		}
+		out = append(out, llmclient.Message{Role: m.Role, Content: blocks})
+	}
+	return out
+}
+
+func truncateToolOutput(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= len(truncatedMarker) {
+		return truncatedMarker[:maxBytes]
+	}
+	cut := maxBytes - len(truncatedMarker)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + truncatedMarker
+}

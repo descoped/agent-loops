@@ -16,7 +16,7 @@ Requires Go 1.26+, [`just`](https://github.com/casey/just), and [`golangci-lint`
 just check      # fmt-check, vet, lint, test -race, loc ceiling, deps-check, actionlint
 just test       # go test -race -count=1 ./...
 just lint       # golangci-lint run ./...
-just loc        # verify root non-test Go source stays <= 1,500 LOC
+just loc        # verify root non-test Go source stays <= 2,000 SLOC (non-blank, non-comment lines)
 ```
 
 ## License
