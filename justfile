@@ -28,6 +28,15 @@ lint:
 test:
     go test -race -count=1 ./...
 
+# Vet, lint, and test optional adapter submodules under adapters/.
+adapters-check:
+    @for mod in adapters/*/go.mod; do \
+        [ -f "$mod" ] || continue; \
+        dir=$(dirname "$mod"); \
+        echo "Checking submodule $dir"; \
+        (cd "$dir" && GOWORK=off go vet ./... && GOWORK=off golangci-lint run ./... && GOWORK=off go test -race -count=1 ./... && CGO_ENABLED=0 GOWORK=off go test -count=1 ./...); \
+    done
+
 # Enforce the 2,000-SLOC ceiling on root non-test Go source files (non-blank, non-comment lines).
 loc:
     @total=$(find . -maxdepth 1 -name '*.go' ! -name '*_test.go' -exec cat {} + | awk '!/^[[:space:]]*($|\/\/)/ {n++} END {print n+0}'); \
@@ -55,4 +64,4 @@ workflow-lint:
     fi
 
 # Run the complete local verification gate.
-check: fmt-check vet lint test loc deps-check workflow-lint
+check: fmt-check vet lint test adapters-check loc deps-check workflow-lint
