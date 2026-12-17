@@ -108,6 +108,8 @@ jobs:
         include:
           - dir: adapters/sqlite
             cgo_zero: true
+          - dir: adapters/wasm
+            cgo_zero: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

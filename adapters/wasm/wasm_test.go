@@ -248,6 +248,7 @@ func TestWasmToolFailClosedModes(t *testing.T) {
 		{mode: "trailing_json", wantSub: "trailing data"},
 		{mode: "oversized_stdout", wantSub: "exceeded limit", maxOut: 1024},
 		{mode: "oversized_stderr_fail", wantSub: "wasm plugin failed", maxOut: 2048},
+		{mode: "memory_bomb", wantSub: "wasm plugin failed"},
 		{mode: "panic_trap", wantSub: "wasm plugin failed"},
 		{mode: "exit_nonzero", wantSub: "fatal wasm failure on stderr"},
 	}
@@ -448,6 +449,7 @@ func TestWasmVerifierPassFailSpoofAndFailClosed(t *testing.T) {
 			{mode: "nil_verdict"},
 			{mode: "infinite_loop", timeout: 300 * time.Millisecond},
 			{mode: "oversized_stdout", maxOut: 1024},
+			{mode: "memory_bomb"},
 			{mode: "panic_trap"},
 			{mode: "exit_nonzero"},
 		} {
@@ -543,6 +545,7 @@ func TestWasmOptionAndInputValidation(t *testing.T) {
 		{name: "negative timeout", ctx: ctx, wasm: validWasm, opts: []wasmplugin.Option{wasmplugin.WithTimeout(-time.Second)}},
 		{name: "zero max output", ctx: ctx, wasm: validWasm, opts: []wasmplugin.Option{wasmplugin.WithMaxOutputBytes(0)}},
 		{name: "negative max output", ctx: ctx, wasm: validWasm, opts: []wasmplugin.Option{wasmplugin.WithMaxOutputBytes(-1)}},
+		{name: "zero max memory pages", ctx: ctx, wasm: validWasm, opts: []wasmplugin.Option{wasmplugin.WithMaxMemoryPages(0)}},
 	}
 
 	for _, tc := range cases {

@@ -344,7 +344,15 @@ func runMaintenance(ctx context.Context, opts maintenanceOptions) (maintenanceOu
 		}
 	}
 
-	wsRW, err := workspace.NewReadWrite(opts.WorktreeDir, false, workspace.WithAllowedCommands("go"))
+	// Allowlisting `go` inside the temporary worktree is a local demo convenience,
+	// not an OS sandbox; untrusted repositories require an external container or VM.
+	// In --live mode, also forward GOPROXY (defaulting to "off" in run()) and GOFLAGS
+	// so the demo cannot fetch external modules over the network unexpectedly.
+	rwOpts := []workspace.RWOption{workspace.WithAllowedCommands("go")}
+	if opts.Live {
+		rwOpts = append(rwOpts, workspace.WithEnvAllowlist("GOPROXY", "GOFLAGS"))
+	}
+	wsRW, err := workspace.NewReadWrite(opts.WorktreeDir, false, rwOpts...)
 	if err != nil {
 		return maintenanceOutcome{}, noopCleanup, fmt.Errorf("open read-write workspace: %w", err)
 	}
@@ -448,8 +456,13 @@ func runMaintenance(ctx context.Context, opts maintenanceOptions) (maintenanceOu
 		},
 	})
 	if res.StopReason != agentloops.StopNeedsApproval {
-		return maintenanceOutcome{Result: res, TracePath: tracePath, WorktreeDir: opts.WorktreeDir}, noopCleanup,
-			fmt.Errorf("expected StopNeedsApproval, got %s (%w)", res.StopReason, res.Err)
+		var runErr error
+		if res.Err != nil {
+			runErr = fmt.Errorf("expected StopNeedsApproval, got %s: %w", res.StopReason, res.Err)
+		} else {
+			runErr = fmt.Errorf("expected StopNeedsApproval, got %s", res.StopReason)
+		}
+		return maintenanceOutcome{Result: res, TracePath: tracePath, WorktreeDir: opts.WorktreeDir}, noopCleanup, runErr
 	}
 
 	stateKey := "maintenance/" + opts.IdempotencyKey + ".md"
@@ -494,7 +507,7 @@ func runMaintenance(ctx context.Context, opts maintenanceOptions) (maintenanceOu
 	}, cleanupWorktree, nil
 }
 
-func main() {
+func run() int {
 	live := flag.Bool("live", false, "run against live Anthropic and OpenAI APIs using ANTHROPIC_API_KEY and OPENAI_API_KEY with streaming enabled")
 	flag.Parse()
 
@@ -502,7 +515,7 @@ func main() {
 	tmp, err := os.MkdirTemp("", "agent-loops-maintenance-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "temp dir: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
@@ -510,7 +523,7 @@ func main() {
 	worktreeDir := filepath.Join(tmp, "worktree")
 	if err := initSampleRepo(ctx, repoDir); err != nil {
 		fmt.Fprintf(os.Stderr, "init sample repo: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	opts := maintenanceOptions{
@@ -524,18 +537,27 @@ func main() {
 		Live:           *live,
 	}
 	if *live {
+		if os.Getenv("GOPROXY") == "" {
+			_ = os.Setenv("GOPROXY", "off")
+		}
 		creds, err := loadLiveCredentials(os.Getenv)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "live credentials: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
+		// Ensure credentials are wiped even if runMaintenance fails before NewRouter.
+		defer func() {
+			for _, c := range creds {
+				_ = c.Close()
+			}
+		}()
 		opts.Credentials = creds
 		opts.StreamOut = os.Stdout
 	} else {
 		providers, err := loadReplayProviders()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "load cassettes: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 		opts.Providers = providers
 		opts.NormalizeCmdOutput = true
@@ -545,11 +567,16 @@ func main() {
 	defer func() { _ = cleanup(ctx) }()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "maintenance failed: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	if *live {
 		fmt.Println()
 	}
 	fmt.Printf("stop=%s turns=%d tool_calls=%d checkpoint=%s\n%s\n",
 		out.Result.StopReason, out.Result.Usage.Turns, out.Result.Usage.ToolCalls, out.Checkpoint.ArtifactHash[:12], out.Result.Artifact.Content)
+	return 0
+}
+
+func main() {
+	os.Exit(run())
 }

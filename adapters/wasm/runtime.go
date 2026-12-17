@@ -10,6 +10,9 @@
 //     across calls.
 //   - WithCloseOnContextDone(true) terminates infinite loops and runaway guest
 //     code when the per-invocation timeout, outer context, or stdout cap trips.
+//   - WithMemoryLimitPages bounds guest linear memory per instance (default 1024
+//     pages = 64 MiB) so runaway allocations fail closed instead of exhausting
+//     host RAM.
 //   - Tool access masks are always assigned by the host, never self-declared by
 //     guest manifests.
 package wasm
@@ -39,6 +42,9 @@ const (
 	DefaultTimeout = 15 * time.Second
 	// DefaultMaxOutputBytes is the default stdout and stderr byte cap per invocation.
 	DefaultMaxOutputBytes = 256 * 1024
+	// DefaultMaxMemoryPages is the default Wasm linear memory cap per instance
+	// (1024 x 64 KiB pages = 64 MiB).
+	DefaultMaxMemoryPages uint32 = 1024
 
 	maxErrStderrSnippet = 1024
 	closeGraceTimeout   = 5 * time.Second
@@ -55,6 +61,7 @@ type Option func(*config)
 type config struct {
 	timeout        time.Duration
 	maxOutputBytes int
+	maxMemoryPages uint32
 }
 
 // WithTimeout sets the per-invocation timeout for guest Wasm execution.
@@ -69,6 +76,14 @@ func WithTimeout(d time.Duration) Option {
 func WithMaxOutputBytes(n int) Option {
 	return func(c *config) {
 		c.maxOutputBytes = n
+	}
+}
+
+// WithMaxMemoryPages sets the maximum WebAssembly linear memory size in 64 KiB
+// pages for each guest instance (default DefaultMaxMemoryPages = 1024, i.e. 64 MiB).
+func WithMaxMemoryPages(pages uint32) Option {
+	return func(c *config) {
+		c.maxMemoryPages = pages
 	}
 }
 
@@ -95,6 +110,7 @@ func newWasmRunner(ctx context.Context, wasmBytes []byte, opts []Option) (*wasmR
 	cfg := config{
 		timeout:        DefaultTimeout,
 		maxOutputBytes: DefaultMaxOutputBytes,
+		maxMemoryPages: DefaultMaxMemoryPages,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -107,11 +123,17 @@ func newWasmRunner(ctx context.Context, wasmBytes []byte, opts []Option) (*wasmR
 	if cfg.maxOutputBytes <= 0 {
 		return nil, errors.New("wasm plugin maxOutputBytes must be positive")
 	}
+	if cfg.maxMemoryPages == 0 {
+		return nil, errors.New("wasm plugin maxMemoryPages must be positive")
+	}
 
 	// Runtime and WASI host exports outlive the constructor's ctx; each guest
 	// invocation receives its own bounded callCtx enforced by WithCloseOnContextDone.
 	rtCtx := context.Background()
-	rt := wazero.NewRuntimeWithConfig(rtCtx, wazero.NewRuntimeConfig().WithCloseOnContextDone(true))
+	rtCfg := wazero.NewRuntimeConfig().
+		WithCloseOnContextDone(true).
+		WithMemoryLimitPages(cfg.maxMemoryPages)
+	rt := wazero.NewRuntimeWithConfig(rtCtx, rtCfg)
 	if _, err := wasi_snapshot_preview1.Instantiate(rtCtx, rt); err != nil {
 		_ = rt.Close(rtCtx)
 		return nil, fmt.Errorf("instantiate wasi_snapshot_preview1: %w", err)

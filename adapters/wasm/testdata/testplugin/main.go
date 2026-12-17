@@ -104,6 +104,20 @@ func writeOversizedStdout() {
 	}
 }
 
+func exhaustMemory() {
+	// Retain allocated 1 MiB chunks and touch bytes to force linear memory growth
+	// past the host's WithMemoryLimitPages cap.
+	var chunks [][]byte
+	for range 256 {
+		b := make([]byte, 1<<20)
+		for i := 0; i < len(b); i += 4096 {
+			b[i] = 1
+		}
+		chunks = append(chunks, b)
+	}
+	_, _ = fmt.Fprintf(os.Stderr, "unexpectedly allocated %d MiB\n", len(chunks))
+}
+
 func main() {
 	raw, err := io.ReadAll(os.Stdin)
 	if err != nil {
@@ -255,6 +269,9 @@ func handleExecuteTool(req request) {
 	case "infinite_loop":
 		spinForever()
 
+	case "memory_bomb":
+		exhaustMemory()
+
 	case "panic_trap":
 		panic("guest trap")
 
@@ -379,6 +396,9 @@ func handleVerify(req request) {
 
 	case "oversized_stdout":
 		writeOversizedStdout()
+
+	case "memory_bomb":
+		exhaustMemory()
 
 	case "panic_trap":
 		panic("verifier trap")

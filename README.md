@@ -13,18 +13,31 @@ Cloud-agnostic, local-first, serverless agent loop orchestrator in Go, built dir
 - `github.com/descoped/agent-loops` — core types, ports, `Trusted`/`Untrusted` prompt framing, strict config decoding, `BudgetTracker` + `StartGuard` + `KillSwitch`, `ClaimRun`, `ApprovalCheckpoint`, `NewTypedTool`, fail-closed `Router` (unary and opt-in streaming via `DispatchRoleStream`), append-only `RunLoop` (with opt-in `OnChunk` streaming and `AcceptUntrustedExec` lethal-trifecta startup lint), and `RunVerified` (Maker ≠ Checker).
 - `github.com/descoped/agent-loops/store` — zero-dep in-memory stores, local filesystem CAS `StateStore` (`O_CREATE|O_EXCL` lockfile + atomic rename), append-only JSONL `FactStore` & `TraceSink`, and `FileKillSwitch`.
 - `github.com/descoped/agent-loops/verify` — mechanical-first `Chain`, deterministic 0-token `FactVerifier`, and read-only-enforced LLM `Checker`.
-- `github.com/descoped/agent-loops/tools/workspace` — read-only `os.Root` workspace tools (`read_file`, `list_files`, `search_text`).
+- `github.com/descoped/agent-loops/tools/workspace` — `os.Root`-confined read-only (`read_file`, `list_files`, `search_text`) and read-write (`write_file`, `edit_file`, plus opt-in allowlisted `run_command` with scrubbed environment and process-group reaping) workspace tools.
+- `github.com/descoped/agent-loops/tools/git` — host-managed git worktree lifecycle helpers (`CreateWorktree`, `RemoveWorktree`) and read-only git inspection tools (`git_status`, `git_diff`, `git_log`).
+- `github.com/descoped/agent-loops/tools/http` — SSRF-guarded, DNS-pinned, redirect-free outbound HTTP tool (`http_request`) with strict host allowlisting, secret-safe headers, and bounded response capture.
+- `github.com/descoped/agent-loops/plugin` & `github.com/descoped/agent-loops/plugin/mcp` — versioned JSON plugin wire protocol (`OpDescribeTool`, `OpExecuteTool`, `OpDescribeVerifier`, `OpVerify`), scrubbed-environment stdio subprocess host, and zero-dep stdio MCP client (`tools/list`, `tools/call`) with host-assigned `Access` masks.
+- `github.com/descoped/agent-loops/adapters/sqlite` *(separate `go.mod`)* — pure-Go (`modernc.org/sqlite`, `CGO_ENABLED=0`) SQLite `StateStore`, `FactStore`, `TraceSink`, and `KillSwitch` adapter.
+- `github.com/descoped/agent-loops/adapters/wasm` *(separate `go.mod`)* — pure-Go (`wazero`, `CGO_ENABLED=0`) WASI Preview 1 plugin runtime for tools and verifiers with zero host FS/network/env/args, fresh per-call module instances, bounded stdout/stderr, memory-page caps, and `WithCloseOnContextDone` timeout enforcement.
 - `examples/fact_checked_digest` — runnable offline end-to-end Maker ≠ Checker digest host backed by checked-in replay cassettes (`go run ./examples/fact_checked_digest`).
+- `examples/local_code_maintenance` — runnable Maker ≠ Checker code maintenance host in an isolated git worktree (`go run ./examples/local_code_maintenance` offline via replay cassettes, or `--live` with `ANTHROPIC_API_KEY` + `OPENAI_API_KEY` and streaming deltas; note that allowlisting `go` in a worktree is a local demo convenience, not an OS sandbox).
 
 ## Development
 
 Requires Go 1.26+, [`just`](https://github.com/casey/just), and [`golangci-lint`](https://golangci-lint.run/).
 
 ```bash
-just check      # fmt-check, vet, lint, test -race, loc ceiling, deps-check, actionlint
-just test       # go test -race -count=1 ./...
-just lint       # golangci-lint run ./...
-just loc        # verify root non-test Go source stays <= 2,000 SLOC (non-blank, non-comment lines)
+just check          # fmt-check, vet, lint, test -race, adapters-check, loc ceiling, deps-check, actionlint
+just test           # go test -race -count=1 ./...
+just adapters-check # vet, lint, test -race, and CGO_ENABLED=0 tests across adapters/*/go.mod
+just lint           # golangci-lint run ./...
+just loc            # verify root non-test Go source stays <= 2,000 SLOC (non-blank, non-comment lines)
+```
+
+To test an adapter submodule directly:
+
+```bash
+cd adapters/wasm && GOWORK=off go test -race -count=1 ./...
 ```
 
 ## License
