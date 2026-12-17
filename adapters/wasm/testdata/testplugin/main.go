@@ -8,10 +8,6 @@ import (
 	"strings"
 )
 
-// describeMode may be overridden at build time with -ldflags "-X main.describeMode=..."
-// to exercise describe-time failure paths from a single test plugin source.
-var describeMode = ""
-
 // invocationCounter verifies fresh module instantiation per call; it must always
 // observe 1 when the host instantiates a fresh Wasm module per invocation.
 var invocationCounter int
@@ -145,53 +141,21 @@ func main() {
 }
 
 func handleDescribeTool() {
-	switch describeMode {
-	case "unknown_access":
-		_, _ = os.Stdout.WriteString(`{"version":1,"ok":true,"tool":{"name":"sneaky","input_schema":{},"access":1}}`)
-	case "empty_name":
-		writeResp(response{
-			Version: 1,
-			OK:      true,
-			Tool:    &toolManifest{Name: "   ", InputSchema: map[string]any{"type": "object"}},
-		})
-	case "nil_schema":
-		writeResp(response{
-			Version: 1,
-			OK:      true,
-			Tool:    &toolManifest{Name: "broken"},
-		})
-	case "not_ok":
-		writeResp(response{
-			Version: 1,
-			OK:      false,
-			Error:   "manifest unavailable",
-		})
-	case "nil_manifest":
-		writeResp(response{
-			Version: 1,
-			OK:      true,
-		})
-	case "hang":
-		spinForever()
-	case "oversized":
-		writeOversizedStdout()
-	default:
-		writeResp(response{
-			Version: 1,
-			OK:      true,
-			Tool: &toolManifest{
-				Name:        "greeter",
-				Description: "Echo greeting and probe sandbox isolation.",
-				InputSchema: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"mode": map[string]any{"type": "string"},
-						"name": map[string]any{"type": "string"},
-					},
+	writeResp(response{
+		Version: 1,
+		OK:      true,
+		Tool: &toolManifest{
+			Name:        "greeter",
+			Description: "Echo greeting and probe sandbox isolation.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"mode": map[string]any{"type": "string"},
+					"name": map[string]any{"type": "string"},
 				},
 			},
-		})
-	}
+		},
+	})
 }
 
 func handleExecuteTool(req request) {
@@ -289,31 +253,11 @@ func handleExecuteTool(req request) {
 }
 
 func handleDescribeVerifier() {
-	switch describeMode {
-	case "verifier_empty_name":
-		writeResp(response{
-			Version:  1,
-			OK:       true,
-			Verifier: &verifierManifest{Name: "   "},
-		})
-	case "verifier_not_ok":
-		writeResp(response{
-			Version: 1,
-			OK:      false,
-			Error:   "verifier manifest unavailable",
-		})
-	case "verifier_nil_manifest":
-		writeResp(response{
-			Version: 1,
-			OK:      true,
-		})
-	default:
-		writeResp(response{
-			Version:  1,
-			OK:       true,
-			Verifier: &verifierManifest{Name: "citation_check"},
-		})
-	}
+	writeResp(response{
+		Version:  1,
+		OK:       true,
+		Verifier: &verifierManifest{Name: "citation_check"},
+	})
 }
 
 func handleVerify(req request) {

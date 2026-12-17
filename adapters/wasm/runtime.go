@@ -59,9 +59,10 @@ var (
 type Option func(*config)
 
 type config struct {
-	timeout        time.Duration
-	maxOutputBytes int
-	maxMemoryPages uint32
+	timeout          time.Duration
+	maxOutputBytes   int
+	maxMemoryPages   uint32
+	compilationCache wazero.CompilationCache
 }
 
 // WithTimeout sets the per-invocation timeout for guest Wasm execution.
@@ -84,6 +85,15 @@ func WithMaxOutputBytes(n int) Option {
 func WithMaxMemoryPages(pages uint32) Option {
 	return func(c *config) {
 		c.maxMemoryPages = pages
+	}
+}
+
+// WithCompilationCache shares a wazero.CompilationCache across runtimes so
+// repeated NewWasmTool or NewWasmVerifier calls over identical Wasm bytes skip
+// redundant compilation. Callers retain ownership of closing cache.
+func WithCompilationCache(cache wazero.CompilationCache) Option {
+	return func(c *config) {
+		c.compilationCache = cache
 	}
 }
 
@@ -133,6 +143,9 @@ func newWasmRunner(ctx context.Context, wasmBytes []byte, opts []Option) (*wasmR
 	rtCfg := wazero.NewRuntimeConfig().
 		WithCloseOnContextDone(true).
 		WithMemoryLimitPages(cfg.maxMemoryPages)
+	if cfg.compilationCache != nil {
+		rtCfg = rtCfg.WithCompilationCache(cfg.compilationCache)
+	}
 	rt := wazero.NewRuntimeWithConfig(rtCtx, rtCfg)
 	if _, err := wasi_snapshot_preview1.Instantiate(rtCtx, rt); err != nil {
 		_ = rt.Close(rtCtx)

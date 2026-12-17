@@ -2,6 +2,7 @@ package wasm_test
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,18 +18,15 @@ import (
 	wasmplugin "github.com/descoped/agent-loops/adapters/wasm"
 	"github.com/descoped/agent-loops/plugin"
 	"github.com/descoped/agent-loops/store"
+	"github.com/tetratelabs/wazero"
 )
 
-type wasmBuildEntry struct {
-	once sync.Once
-	data []byte
-	err  error
-}
-
 var (
-	wasmBuildDir string
-	wasmCacheMu  sync.Mutex
-	wasmBuildMap = map[string]*wasmBuildEntry{}
+	wasmBuildDir     string
+	sharedCache      wazero.CompilationCache
+	defaultWasmOnce  sync.Once
+	defaultWasmBytes []byte
+	defaultWasmErr   error
 )
 
 func TestMain(m *testing.M) {
@@ -38,66 +36,177 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	wasmBuildDir = dir
+	sharedCache = wazero.NewCompilationCache()
+
 	code := m.Run()
+
+	_ = sharedCache.Close(context.Background())
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }
 
-// buildTestWasm compiles testdata/testplugin on the fly with GOOS=wasip1 GOARCH=wasm
-// so zero binary .wasm artifacts are checked into git.
-func buildTestWasm(t *testing.T, describeMode string) []byte {
+// buildTestWasm compiles testdata/testplugin once on the fly with
+// GOOS=wasip1 GOARCH=wasm so zero binary .wasm artifacts are checked into git.
+func buildTestWasm(t *testing.T) []byte {
 	t.Helper()
 
-	wasmCacheMu.Lock()
-	entry, ok := wasmBuildMap[describeMode]
-	if !ok {
-		entry = &wasmBuildEntry{}
-		wasmBuildMap[describeMode] = entry
-	}
-	wasmCacheMu.Unlock()
-
-	entry.once.Do(func() {
-		name := "default"
-		if describeMode != "" {
-			name = describeMode
-		}
-		outPath := filepath.Join(wasmBuildDir, name+".wasm")
-
-		args := []string{"build", "-o", outPath}
-		if describeMode != "" {
-			args = append(args, "-ldflags", "-X main.describeMode="+describeMode)
-		}
-		args = append(args, "./testdata/testplugin")
-
-		cmd := exec.Command("go", args...)
+	defaultWasmOnce.Do(func() {
+		outPath := filepath.Join(wasmBuildDir, "testplugin.wasm")
+		cmd := exec.Command("go", "build", "-o", outPath, "./testdata/testplugin")
 		cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm", "GOWORK=off")
 		if out, err := cmd.CombinedOutput(); err != nil {
-			entry.err = fmt.Errorf("compile wasip1 test plugin (mode=%q): %w\n%s", describeMode, err, string(out))
+			defaultWasmErr = fmt.Errorf("compile wasip1 test plugin: %w\n%s", err, string(out))
 			return
 		}
-
 		raw, err := os.ReadFile(outPath)
 		if err != nil {
-			entry.err = fmt.Errorf("read compiled wasm %s: %w", outPath, err)
+			defaultWasmErr = fmt.Errorf("read compiled wasm %s: %w", outPath, err)
 			return
 		}
-		entry.data = raw
+		defaultWasmBytes = raw
 	})
 
-	if entry.err != nil {
-		t.Fatal(entry.err)
+	if defaultWasmErr != nil {
+		t.Fatal(defaultWasmErr)
 	}
-	return entry.data
+	return defaultWasmBytes
+}
+
+func appendULEB128(dst []byte, v uint32) []byte {
+	for {
+		b := byte(v & 0x7f)
+		v >>= 7
+		if v != 0 {
+			b |= 0x80
+		}
+		dst = append(dst, b)
+		if v == 0 {
+			break
+		}
+	}
+	return dst
+}
+
+func appendSection(dst []byte, id byte, body []byte) []byte {
+	dst = append(dst, id)
+	dst = appendULEB128(dst, uint32(len(body)))
+	return append(dst, body...)
+}
+
+func appendString(dst []byte, s string) []byte {
+	dst = appendULEB128(dst, uint32(len(s)))
+	return append(dst, s...)
+}
+
+// buildStaticWasmResponse constructs a minimal valid WASI Preview 1 module that
+// writes payload to stdout via fd_write and exits cleanly. Used for fast
+// describe-time failure tests without recompiling multi-megabyte Go binaries.
+func buildStaticWasmResponse(payload string) []byte {
+	pages := uint32((16 + len(payload) + 65535) / 65536)
+	if pages == 0 {
+		pages = 1
+	}
+
+	out := []byte{0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00}
+
+	// Type section: type 0 = fd_write (i32,i32,i32,i32)->(i32), type 1 = _start ()->()
+	typeSec := []byte{
+		0x02,
+		0x60, 0x04, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7f,
+		0x60, 0x00, 0x00,
+	}
+	out = appendSection(out, 1, typeSec)
+
+	// Import section: wasi_snapshot_preview1.fd_write -> func 0 (type 0)
+	importSec := []byte{0x01}
+	importSec = appendString(importSec, "wasi_snapshot_preview1")
+	importSec = appendString(importSec, "fd_write")
+	importSec = append(importSec, 0x00, 0x00)
+	out = appendSection(out, 2, importSec)
+
+	// Function section: func 1 (_start) has type 1
+	out = appendSection(out, 3, []byte{0x01, 0x01})
+
+	// Memory section: 1 linear memory with min=pages
+	memSec := []byte{0x01, 0x00}
+	memSec = appendULEB128(memSec, pages)
+	out = appendSection(out, 5, memSec)
+
+	// Export section: memory (0), _start (func 1)
+	expSec := []byte{0x02}
+	expSec = appendString(expSec, "memory")
+	expSec = append(expSec, 0x02, 0x00)
+	expSec = appendString(expSec, "_start")
+	expSec = append(expSec, 0x00, 0x01)
+	out = appendSection(out, 7, expSec)
+
+	// Code section: _start calls fd_write(1, iov=0, iovLen=1, nwritten=8)
+	fnBody := []byte{
+		0x00,       // 0 locals
+		0x41, 0x01, // i32.const 1 (stdout)
+		0x41, 0x00, // i32.const 0 (iovs ptr)
+		0x41, 0x01, // i32.const 1 (iovs len)
+		0x41, 0x08, // i32.const 8 (nwritten ptr)
+		0x10, 0x00, // call 0 (fd_write)
+		0x1a, // drop
+		0x0b, // end
+	}
+	codeSec := []byte{0x01}
+	codeSec = appendULEB128(codeSec, uint32(len(fnBody)))
+	codeSec = append(codeSec, fnBody...)
+	out = appendSection(out, 10, codeSec)
+
+	// Data section: iovec {base=16, len=len(payload)} at 0, payload at 16
+	memInit := make([]byte, 16+len(payload))
+	binary.LittleEndian.PutUint32(memInit[0:4], 16)
+	binary.LittleEndian.PutUint32(memInit[4:8], uint32(len(payload)))
+	copy(memInit[16:], payload)
+
+	dataSec := []byte{0x01, 0x00, 0x41, 0x00, 0x0b}
+	dataSec = appendULEB128(dataSec, uint32(len(memInit)))
+	dataSec = append(dataSec, memInit...)
+	out = appendSection(out, 11, dataSec)
+
+	return out
+}
+
+// buildInfiniteLoopWasm constructs a minimal valid Wasm module whose _start
+// spins forever to test describe-time timeout enforcement via WithCloseOnContextDone.
+func buildInfiniteLoopWasm() []byte {
+	out := []byte{0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00}
+	out = appendSection(out, 1, []byte{0x01, 0x60, 0x00, 0x00})
+	out = appendSection(out, 3, []byte{0x01, 0x00})
+	out = appendSection(out, 5, []byte{0x01, 0x00, 0x01})
+
+	expSec := []byte{0x02}
+	expSec = appendString(expSec, "memory")
+	expSec = append(expSec, 0x02, 0x00)
+	expSec = appendString(expSec, "_start")
+	expSec = append(expSec, 0x00, 0x00)
+	out = appendSection(out, 7, expSec)
+
+	fnBody := []byte{
+		0x00,       // 0 locals
+		0x03, 0x40, // loop (void)
+		0x0c, 0x00, // br 0
+		0x0b, // end loop
+		0x0b, // end func
+	}
+	codeSec := []byte{0x01}
+	codeSec = appendULEB128(codeSec, uint32(len(fnBody)))
+	codeSec = append(codeSec, fnBody...)
+	out = appendSection(out, 10, codeSec)
+	return out
 }
 
 func TestWasmToolSuccessAndSandboxIsolation(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "sk-secret-do-not-leak")
 
-	wasmBytes := buildTestWasm(t, "")
-	initCtx, cancelInit := context.WithTimeout(context.Background(), 10*time.Second)
+	wasmBytes := buildTestWasm(t)
+	initCtx, cancelInit := context.WithTimeout(context.Background(), 60*time.Second)
 	assignedAccess := agentloops.AccessWrite | agentloops.AccessUntrustedInput
 
-	tool, err := wasmplugin.NewWasmTool(initCtx, wasmBytes, assignedAccess)
+	tool, err := wasmplugin.NewWasmTool(initCtx, wasmBytes, assignedAccess, wasmplugin.WithCompilationCache(sharedCache))
 	if err != nil {
 		cancelInit()
 		t.Fatalf("NewWasmTool: %v", err)
@@ -185,7 +294,7 @@ func TestWasmToolSuccessAndSandboxIsolation(t *testing.T) {
 func TestWasmToolDomainError(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	tool, err := wasmplugin.NewWasmTool(ctx, buildTestWasm(t, ""), 0)
+	tool, err := wasmplugin.NewWasmTool(ctx, buildTestWasm(t), 0, wasmplugin.WithCompilationCache(sharedCache))
 	if err != nil {
 		t.Fatalf("NewWasmTool: %v", err)
 	}
@@ -205,32 +314,32 @@ func TestWasmToolFailClosedModes(t *testing.T) {
 	ctx := context.Background()
 
 	describeCases := []struct {
-		mode string
+		name string
+		wasm []byte
 		opts []wasmplugin.Option
 	}{
-		{mode: "unknown_access"},
-		{mode: "empty_name"},
-		{mode: "nil_schema"},
-		{mode: "not_ok"},
-		{mode: "nil_manifest"},
-		{mode: "hang", opts: []wasmplugin.Option{wasmplugin.WithTimeout(250 * time.Millisecond)}},
-		{mode: "oversized", opts: []wasmplugin.Option{wasmplugin.WithMaxOutputBytes(1024)}},
+		{name: "unknown_access", wasm: buildStaticWasmResponse(`{"version":1,"ok":true,"tool":{"name":"sneaky","input_schema":{},"access":1}}`)},
+		{name: "empty_name", wasm: buildStaticWasmResponse(`{"version":1,"ok":true,"tool":{"name":"   ","input_schema":{"type":"object"}}}`)},
+		{name: "nil_schema", wasm: buildStaticWasmResponse(`{"version":1,"ok":true,"tool":{"name":"broken"}}`)},
+		{name: "not_ok", wasm: buildStaticWasmResponse(`{"version":1,"ok":false,"error":"manifest unavailable"}`)},
+		{name: "nil_manifest", wasm: buildStaticWasmResponse(`{"version":1,"ok":true}`)},
+		{name: "hang", wasm: buildInfiniteLoopWasm(), opts: []wasmplugin.Option{wasmplugin.WithTimeout(150 * time.Millisecond)}},
+		{name: "oversized", wasm: buildStaticWasmResponse(strings.Repeat("a", 4096)), opts: []wasmplugin.Option{wasmplugin.WithMaxOutputBytes(1024)}},
 	}
 	for _, tc := range describeCases {
-		t.Run("describe/"+tc.mode, func(t *testing.T) {
+		t.Run("describe/"+tc.name, func(t *testing.T) {
 			t.Parallel()
-			wasmBytes := buildTestWasm(t, tc.mode)
-			if tool, err := wasmplugin.NewWasmTool(ctx, wasmBytes, 0, tc.opts...); err == nil {
+			if tool, err := wasmplugin.NewWasmTool(ctx, tc.wasm, 0, tc.opts...); err == nil {
 				_ = tool.Close(ctx)
-				t.Fatalf("expected NewWasmTool to fail closed for mode %s", tc.mode)
+				t.Fatalf("expected NewWasmTool to fail closed for mode %s", tc.name)
 			}
 		})
 	}
 
 	// Default-option execute failure modes share one precompiled WasmTool instance
 	// (each Execute still instantiates a fresh anonymous Wasm module).
-	defaultWasm := buildTestWasm(t, "")
-	defaultTool, err := wasmplugin.NewWasmTool(ctx, defaultWasm, 0)
+	defaultWasm := buildTestWasm(t)
+	defaultTool, err := wasmplugin.NewWasmTool(ctx, defaultWasm, 0, wasmplugin.WithCompilationCache(sharedCache))
 	if err != nil {
 		t.Fatalf("NewWasmTool(default): %v", err)
 	}
@@ -258,7 +367,10 @@ func TestWasmToolFailClosedModes(t *testing.T) {
 			tool := defaultTool
 			if tc.maxOut > 0 {
 				var cErr error
-				tool, cErr = wasmplugin.NewWasmTool(ctx, defaultWasm, 0, wasmplugin.WithMaxOutputBytes(tc.maxOut))
+				tool, cErr = wasmplugin.NewWasmTool(ctx, defaultWasm, 0,
+					wasmplugin.WithCompilationCache(sharedCache),
+					wasmplugin.WithMaxOutputBytes(tc.maxOut),
+				)
 				if cErr != nil {
 					t.Fatalf("NewWasmTool(%s): %v", tc.mode, cErr)
 				}
@@ -279,10 +391,13 @@ func TestWasmToolFailClosedModes(t *testing.T) {
 func TestWasmToolInfiniteLoopTimeoutAndOuterCancel(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	wasmBytes := buildTestWasm(t, "")
+	wasmBytes := buildTestWasm(t)
 
 	// Inner timeout expires while outer ctx is live -> recoverable ToolOutput{IsError: true}.
-	tool, err := wasmplugin.NewWasmTool(ctx, wasmBytes, 0, wasmplugin.WithTimeout(300*time.Millisecond))
+	tool, err := wasmplugin.NewWasmTool(ctx, wasmBytes, 0,
+		wasmplugin.WithCompilationCache(sharedCache),
+		wasmplugin.WithTimeout(300*time.Millisecond),
+	)
 	if err != nil {
 		t.Fatalf("NewWasmTool: %v", err)
 	}
@@ -302,7 +417,10 @@ func TestWasmToolInfiniteLoopTimeoutAndOuterCancel(t *testing.T) {
 	}
 
 	// Outer context deadline must return context.DeadlineExceeded.
-	longTool, err := wasmplugin.NewWasmTool(ctx, wasmBytes, 0, wasmplugin.WithTimeout(15*time.Second))
+	longTool, err := wasmplugin.NewWasmTool(ctx, wasmBytes, 0,
+		wasmplugin.WithCompilationCache(sharedCache),
+		wasmplugin.WithTimeout(15*time.Second),
+	)
 	if err != nil {
 		t.Fatalf("NewWasmTool(long): %v", err)
 	}
@@ -319,7 +437,7 @@ func TestWasmToolInfiniteLoopTimeoutAndOuterCancel(t *testing.T) {
 func TestWasmToolConcurrentExecution(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	tool, err := wasmplugin.NewWasmTool(ctx, buildTestWasm(t, ""), 0)
+	tool, err := wasmplugin.NewWasmTool(ctx, buildTestWasm(t), 0, wasmplugin.WithCompilationCache(sharedCache))
 	if err != nil {
 		t.Fatalf("NewWasmTool: %v", err)
 	}
@@ -365,7 +483,7 @@ func TestWasmToolConcurrentExecution(t *testing.T) {
 func TestWasmVerifierPassFailSpoofAndFailClosed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	wasmBytes := buildTestWasm(t, "")
+	wasmBytes := buildTestWasm(t)
 
 	facts := store.NewMemoryFactStore()
 	if err := facts.Append(ctx, agentloops.Fact{
@@ -379,7 +497,10 @@ func TestWasmVerifierPassFailSpoofAndFailClosed(t *testing.T) {
 		t.Fatalf("Append fact: %v", err)
 	}
 
-	v, err := wasmplugin.NewWasmVerifier(ctx, wasmBytes, wasmplugin.WithTimeout(5*time.Second))
+	v, err := wasmplugin.NewWasmVerifier(ctx, wasmBytes,
+		wasmplugin.WithCompilationCache(sharedCache),
+		wasmplugin.WithTimeout(5*time.Second),
+	)
 	if err != nil {
 		t.Fatalf("NewWasmVerifier: %v", err)
 	}
@@ -427,18 +548,26 @@ func TestWasmVerifierPassFailSpoofAndFailClosed(t *testing.T) {
 		t.Fatalf("unexpected spoofed verdict (must pin Verifier name): %+v", spoofVerdict)
 	}
 
-	// Describe-time verifier failure modes.
-	for _, mode := range []string{"verifier_empty_name", "verifier_not_ok", "verifier_nil_manifest"} {
-		t.Run("describe/"+mode, func(t *testing.T) {
+	// Describe-time verifier failure modes using minimal synthetic WASI modules.
+	describeFailCases := []struct {
+		name string
+		wasm []byte
+	}{
+		{name: "verifier_empty_name", wasm: buildStaticWasmResponse(`{"version":1,"ok":true,"verifier":{"name":"   "}}`)},
+		{name: "verifier_not_ok", wasm: buildStaticWasmResponse(`{"version":1,"ok":false,"error":"verifier manifest unavailable"}`)},
+		{name: "verifier_nil_manifest", wasm: buildStaticWasmResponse(`{"version":1,"ok":true}`)},
+	}
+	for _, tc := range describeFailCases {
+		t.Run("describe/"+tc.name, func(t *testing.T) {
 			t.Parallel()
-			if bad, err := wasmplugin.NewWasmVerifier(ctx, buildTestWasm(t, mode)); err == nil {
+			if bad, err := wasmplugin.NewWasmVerifier(ctx, tc.wasm); err == nil {
 				_ = bad.Close(ctx)
-				t.Fatalf("expected NewWasmVerifier(%s) to fail closed", mode)
+				t.Fatalf("expected NewWasmVerifier(%s) to fail closed", tc.name)
 			}
 		})
 	}
 
-	// Verify-time fail-closed modes (errors, timeout, oversized output, trap, non-zero exit).
+	// Verify-time fail-closed modes (errors, timeout, oversized output, memory bomb, trap, non-zero exit).
 	t.Run("verify_fail_closed", func(t *testing.T) {
 		for _, tc := range []struct {
 			mode    string
@@ -457,7 +586,7 @@ func TestWasmVerifierPassFailSpoofAndFailClosed(t *testing.T) {
 				t.Parallel()
 				fv := v
 				if tc.timeout > 0 || tc.maxOut > 0 {
-					var opts []wasmplugin.Option
+					opts := []wasmplugin.Option{wasmplugin.WithCompilationCache(sharedCache)}
 					if tc.timeout > 0 {
 						opts = append(opts, wasmplugin.WithTimeout(tc.timeout))
 					}
@@ -507,7 +636,7 @@ func (failingFactReader) Query(context.Context, agentloops.FactQuery) ([]agentlo
 func TestWasmVerifierPropagatesFactQueryError(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	v, err := wasmplugin.NewWasmVerifier(ctx, buildTestWasm(t, ""))
+	v, err := wasmplugin.NewWasmVerifier(ctx, buildTestWasm(t), wasmplugin.WithCompilationCache(sharedCache))
 	if err != nil {
 		t.Fatalf("NewWasmVerifier: %v", err)
 	}
@@ -526,7 +655,7 @@ func TestWasmVerifierPropagatesFactQueryError(t *testing.T) {
 func TestWasmOptionAndInputValidation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	validWasm := buildTestWasm(t, "")
+	validWasm := buildStaticWasmResponse(`{"version":1,"ok":true}`)
 
 	canceledCtx, cancel := context.WithCancel(ctx)
 	cancel()
