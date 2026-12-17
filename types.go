@@ -1,0 +1,303 @@
+package agentloops
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	llmclient "github.com/descoped/llm-client/go"
+)
+
+const (
+	DefaultMaxToolOutputBytes = 32 * 1024
+	DefaultKillSwitchPoll     = 10 * time.Second
+)
+
+var (
+	ErrNotFound          = errors.New("not found")
+	ErrVersionConflict   = errors.New("version conflict")
+	ErrClaimed           = errors.New("run already claimed")
+	ErrInterrupted       = errors.New("run interrupted")
+	ErrWallClock         = errors.New("wall-clock budget exceeded")
+	ErrKilled            = errors.New("halted by kill switch")
+	ErrCheckpointExpired = errors.New("approval checkpoint expired")
+	ErrCheckpointDrift   = errors.New("state version drifted since checkpoint")
+	ErrArtifactMismatch  = errors.New("approved artifact hash mismatch")
+)
+
+// StopReason classifies why a loop or verified run terminated.
+type StopReason string
+
+const (
+	StopCompleted          StopReason = "completed"
+	StopShortCircuited     StopReason = "short_circuited"
+	StopNeedsApproval      StopReason = "needs_approval"
+	StopKillSwitched       StopReason = "kill_switched"
+	StopMaxTurns           StopReason = "max_turns"
+	StopMaxTokens          StopReason = "max_tokens"
+	StopTimeout            StopReason = "timeout"
+	StopVerificationFailed StopReason = "verification_failed"
+	StopInterrupted        StopReason = "interrupted"
+	StopError              StopReason = "error"
+)
+
+func (r StopReason) ExitCode() int {
+	switch r {
+	case StopCompleted, StopShortCircuited:
+		return 0
+	case StopNeedsApproval:
+		return 2
+	case StopKillSwitched:
+		return 3
+	case StopMaxTurns, StopMaxTokens, StopTimeout:
+		return 4
+	case StopVerificationFailed:
+		return 5
+	case StopInterrupted:
+		return 6
+	case StopError:
+		return 1
+	default:
+		return 1
+	}
+}
+
+// Access is a bitmask of tool side-effect and trust flags. Read-only is zero.
+type Access uint8
+
+const (
+	AccessWrite Access = 1 << iota
+	AccessExec
+	AccessEgress
+	AccessUntrustedInput
+)
+
+func (a Access) IsReadOnly() bool { return a&(AccessWrite|AccessExec|AccessEgress) == 0 }
+
+// Duration wraps time.Duration for human-readable non-negative JSON strings ("30s", "2m").
+type Duration time.Duration
+
+func (d Duration) Std() time.Duration           { return time.Duration(d) }
+func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		*d = 0
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("duration must be a string: %w", err)
+	}
+	if s == "" {
+		*d = 0
+		return nil
+	}
+	parsed, err := time.ParseDuration(s)
+	if err != nil || parsed < 0 {
+		return fmt.Errorf("invalid non-negative duration %q", s)
+	}
+	*d = Duration(parsed)
+	return nil
+}
+
+// Reserve holds back tokens and turns from Maker so Checker always has room.
+type Reserve struct {
+	Tokens uint64 `json:"tokens,omitempty"`
+	Turns  int    `json:"turns,omitempty"`
+}
+
+// Budget defines hard mechanical limits for a run.
+type Budget struct {
+	MaxTurns int `json:"max_turns"`
+	// MaxTotalTokens caps cumulative input + output tokens across the run (0 = unlimited).
+	MaxTotalTokens uint64 `json:"max_total_tokens"`
+	// MaxOutputTokens caps cumulative output tokens across the run (0 = unlimited).
+	MaxOutputTokens    uint64   `json:"max_output_tokens,omitempty"`
+	MaxWallClock       Duration `json:"max_wall_clock"`
+	MaxToolCalls       int      `json:"max_tool_calls,omitempty"`
+	MaxToolOutputBytes int      `json:"max_tool_output_bytes,omitempty"`
+	ToolTimeout        Duration `json:"tool_timeout,omitempty"`
+	MaxRevisions       int      `json:"max_revisions,omitempty"`
+	CheckerReserve     Reserve  `json:"checker_reserve,omitzero"`
+	KillSwitchPoll     Duration `json:"kill_switch_poll,omitempty"`
+}
+
+func (b Budget) EffectiveMaxToolOutputBytes() int {
+	if b.MaxToolOutputBytes > 0 {
+		return b.MaxToolOutputBytes
+	}
+	return DefaultMaxToolOutputBytes
+}
+func (b Budget) EffectiveKillSwitchPoll() time.Duration {
+	if b.KillSwitchPoll > 0 {
+		return b.KillSwitchPoll.Std()
+	}
+	return DefaultKillSwitchPoll
+}
+
+type Usage struct {
+	InputTokens       uint64        `json:"input_tokens"`
+	CachedInputTokens uint64        `json:"cached_input_tokens"`
+	OutputTokens      uint64        `json:"output_tokens"`
+	Turns             int           `json:"turns"`
+	ToolCalls         int           `json:"tool_calls"`
+	Revisions         int           `json:"revisions"`
+	Duration          time.Duration `json:"duration"`
+}
+
+func (u Usage) TotalTokens() uint64 { return u.InputTokens + u.OutputTokens }
+
+type ToolOutput struct {
+	Content string
+	IsError bool
+}
+
+type KillStatus struct {
+	Halted bool
+	Reason string
+}
+
+type Document struct {
+	Key     string
+	Content []byte
+	Version string
+}
+
+type Fact struct {
+	ID         string            `json:"id"`
+	Subject    string            `json:"subject"`
+	Predicate  string            `json:"predicate"`
+	Object     string            `json:"object"`
+	Source     string            `json:"source"`
+	ObservedAt time.Time         `json:"observed_at"`
+	Metadata   map[string]string `json:"metadata,omitempty"`
+}
+
+type FactQuery struct {
+	IDs       []string
+	Subject   string
+	Predicate string
+	Source    string
+	Limit     int
+}
+
+type Artifact struct {
+	Format    string            `json:"format"`
+	Content   string            `json:"content"`
+	Citations []string          `json:"citations,omitempty"`
+	Metadata  map[string]string `json:"metadata,omitempty"`
+}
+
+type ArtifactSchema struct {
+	Name        string
+	Description string
+	Format      string
+	Schema      map[string]any
+}
+
+type Issue struct {
+	Severity    string `json:"severity"`
+	Code        string `json:"code"`
+	Message     string `json:"message"`
+	EvidenceRef string `json:"evidence_ref,omitempty"`
+}
+
+type Verdict struct {
+	Passed   bool    `json:"passed"`
+	Verifier string  `json:"verifier"`
+	Summary  string  `json:"summary"`
+	Issues   []Issue `json:"issues,omitempty"`
+}
+
+type TraceEventKind string
+
+const (
+	TraceRunStart      TraceEventKind = "run_start"
+	TraceRunEnd        TraceEventKind = "run_end"
+	TraceTurnStart     TraceEventKind = "turn_start"
+	TraceTurnEnd       TraceEventKind = "turn_end"
+	TraceToolStart     TraceEventKind = "tool_start"
+	TraceToolEnd       TraceEventKind = "tool_end"
+	TraceVerifyStart   TraceEventKind = "verify_start"
+	TraceVerifyEnd     TraceEventKind = "verify_end"
+	TraceRouteFallback TraceEventKind = "route_fallback"
+	TraceLlmAttempt    TraceEventKind = "llm_attempt"
+	TraceLlmCall       TraceEventKind = "llm_call"
+	TraceCompaction    TraceEventKind = "compaction"
+	TraceKillSwitch    TraceEventKind = "kill_switch"
+	TraceStateSaved    TraceEventKind = "state_saved"
+)
+
+type TraceEvent struct {
+	RunID          string                 `json:"run_id"`
+	ThreadID       string                 `json:"thread_id,omitempty"`
+	TurnIndex      int                    `json:"turn_index,omitempty"`
+	Kind           TraceEventKind         `json:"kind"`
+	Timestamp      time.Time              `json:"timestamp"`
+	Model          string                 `json:"model,omitempty"`
+	ProviderKind   llmclient.ProviderKind `json:"provider_kind,omitempty"`
+	ToolName       string                 `json:"tool_name,omitempty"`
+	Usage          *Usage                 `json:"usage,omitempty"`
+	SettledCostUSD string                 `json:"settled_cost_usd,omitempty"`
+	StopReason     StopReason             `json:"stop_reason,omitempty"`
+	Message        string                 `json:"message,omitempty"`
+	Details        map[string]any         `json:"details,omitempty"`
+}
+
+type TurnPhase string
+
+const (
+	TurnPhaseInitial      TurnPhase = "initial"
+	TurnPhaseToolFollowup TurnPhase = "tool_followup"
+	TurnPhaseFinalize     TurnPhase = "finalize"
+	TurnPhaseRevision     TurnPhase = "revision"
+	TurnPhaseChecker      TurnPhase = "checker"
+)
+
+type TurnContext struct {
+	TurnIndex             int
+	Revision              int
+	Phase                 TurnPhase
+	ProviderKind          llmclient.ProviderKind
+	ContextWindow         uint64
+	Usage                 Usage
+	LastFinishReason      llmclient.FinishReason
+	ConsecutiveToolErrors int
+	LastModel             string
+}
+
+// TurnTarget specifies model alias and per-turn options (no tools; system/tools are fixed per conversation).
+type TurnTarget struct {
+	ModelOrAlias    string
+	MaxTokens       uint32
+	ReasoningEffort llmclient.ReasoningEffort
+	Sampling        llmclient.Sampling
+	ToolChoice      llmclient.ToolChoice
+	ResponseFormat  llmclient.ResponseFormat
+	PromptCaching   bool
+}
+
+type RunRequest struct {
+	RunID                string
+	IdempotencyKey       string
+	ThreadID             string
+	Prompt               Prompt
+	Messages             []llmclient.Message
+	MessagesProviderKind llmclient.ProviderKind
+	MessagesProfileID    string
+}
+
+type RunResult struct {
+	RunID        string
+	StopReason   StopReason
+	Artifact     Artifact
+	Verdicts     []Verdict
+	Messages     []llmclient.Message
+	ProviderKind llmclient.ProviderKind
+	ProfileID    string
+	Usage        Usage
+	TraceDropped uint64
+	Unverified   bool
+	Err          error
+}
