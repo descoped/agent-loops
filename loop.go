@@ -116,6 +116,8 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 	phase := TurnPhaseInitial
 	if isChecker {
 		phase = TurnPhaseChecker
+	} else if shared.Revision > 0 {
+		phase = TurnPhaseRevision
 	}
 	opaqueEntry := hasOpaqueBlocks(req.Messages)
 
@@ -126,7 +128,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		if r, ok := tracker.CheckTurn(isChecker); !ok {
 			return fail(r, nil)
 		}
-		tc := TurnContext{TurnIndex: turn, Phase: phase, ProviderKind: activeKind, ContextWindow: ctxWindow, Usage: tracker.Usage(), LastFinishReason: lastFinish, ConsecutiveToolErrors: toolErrs, LastModel: lastModel}
+		tc := TurnContext{TurnIndex: turn, Revision: shared.Revision, Phase: phase, ProviderKind: activeKind, ContextWindow: ctxWindow, Usage: tracker.Usage(), LastFinishReason: lastFinish, ConsecutiveToolErrors: toolErrs, LastModel: lastModel}
 		if cfg.Compactor != nil && turn > 0 && !finalizing {
 			compacted, err := cfg.Compactor.Compact(gctx, slices.Clone(convMsgs), tc)
 			if err != nil {

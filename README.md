@@ -8,6 +8,14 @@ Cloud-agnostic, local-first, serverless agent loop orchestrator in Go, built dir
 - **`descoped/agent-loops`** owns bounded loop orchestration above `llm-client`: fail-closed routing and aliases, shared budgets and kill switches, optimistic-concurrency state stores, fact stores, independent Maker ≠ Checker verification, and hardened zero-dependency local harness connectors.
 - **No servers, no databases, no cloud SDKs in core.** The root Go module depends only on `github.com/descoped/llm-client/go` and the Go standard library. Optional heavy adapters live in separate `go.mod` submodules.
 
+## Packages
+
+- `github.com/descoped/agent-loops` — core types, ports, `Trusted`/`Untrusted` prompt framing, strict config decoding, `BudgetTracker` + `StartGuard` + `KillSwitch`, `ClaimRun`, `ApprovalCheckpoint`, `NewTypedTool`, fail-closed `Router`, append-only `RunLoop`, and `RunVerified` (Maker ≠ Checker).
+- `github.com/descoped/agent-loops/store` — zero-dep in-memory stores, local filesystem CAS `StateStore` (`O_CREATE|O_EXCL` lockfile + atomic rename), append-only JSONL `FactStore` & `TraceSink`, and `FileKillSwitch`.
+- `github.com/descoped/agent-loops/verify` — mechanical-first `Chain`, deterministic 0-token `FactVerifier`, and read-only-enforced LLM `Checker`.
+- `github.com/descoped/agent-loops/tools/workspace` — read-only `os.Root` workspace tools (`read_file`, `list_files`, `search_text`).
+- `examples/fact_checked_digest` — runnable offline end-to-end Maker ≠ Checker digest host backed by checked-in replay cassettes (`go run ./examples/fact_checked_digest`).
+
 ## Development
 
 Requires Go 1.26+, [`just`](https://github.com/casey/just), and [`golangci-lint`](https://golangci-lint.run/).

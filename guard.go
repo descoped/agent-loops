@@ -228,6 +228,7 @@ type SharedRun struct {
 	TraceSink  TraceSink
 	KillSwitch KillSwitch
 	IsChecker  bool
+	Revision   int
 }
 
 type sharedRunKey struct{}
