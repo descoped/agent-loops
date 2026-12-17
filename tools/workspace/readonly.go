@@ -1,5 +1,5 @@
-// Package workspace provides read-only workspace tools confined to a directory
-// via Go's os.Root, preventing path traversal and symlink escapes.
+// Package workspace provides read-only and read-write workspace tools confined
+// to a directory via Go's os.Root, preventing path traversal and symlink escapes.
 package workspace
 
 import (
