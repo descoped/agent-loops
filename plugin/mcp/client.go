@@ -3,7 +3,8 @@
 //
 // Security invariant: untrusted server annotations (such as readOnlyHint) are
 // completely ignored. Tool access flags are strictly assigned by the host via
-// accessByTool or defaultAccess, failing closed to AccessWrite | AccessEgress.
+// accessByTool or defaultAccess, failing closed to
+// AccessWrite | AccessExec | AccessEgress | AccessUntrustedInput.
 package mcp
 
 import (
@@ -38,10 +39,16 @@ const (
 	// DefaultClientVersion is the default clientInfo.version sent during initialize.
 	DefaultClientVersion = "0.1.0"
 	// DefaultToolAccess is the fail-closed access mask assigned when no host override is provided.
-	DefaultToolAccess = agentloops.AccessWrite | agentloops.AccessEgress
+	// It includes AccessUntrustedInput and AccessExec so startup safety checks trigger by default
+	// unless the host explicitly narrows access per tool via accessByTool.
+	DefaultToolAccess = agentloops.AccessWrite | agentloops.AccessExec | agentloops.AccessEgress | agentloops.AccessUntrustedInput
 
 	closeGracePeriod = 250 * time.Millisecond
+	closeReapTimeout = 2 * time.Second
+	writeCancelWait  = 250 * time.Millisecond
+	cmdWaitDelay     = 2 * time.Second
 	maxListPages     = 100
+	maxToolNameLen   = 64
 )
 
 var baseEnvKeys = []string{"PATH", "TMPDIR", "LANG", "LC_ALL"}
@@ -128,9 +135,8 @@ type Client struct {
 
 	callMu sync.Mutex // serializes active RPC calls
 
-	writeMu     sync.Mutex // guards stdin writes and close
-	stdin       io.WriteCloser
-	stdinClosed bool
+	stdin          io.WriteCloser
+	stdinCloseOnce sync.Once // allows Close to interrupt blocked writes without locking callMu
 
 	mu       sync.Mutex
 	nextID   int64
@@ -175,6 +181,27 @@ type rpcResponse struct {
 	Error  *rpcError
 }
 
+type jsonRPCError struct {
+	method  string
+	code    int
+	message string
+}
+
+func (e *jsonRPCError) Error() string {
+	return fmt.Sprintf("mcp %s: json-rpc error %d: %s", e.method, e.code, e.message)
+}
+
+type requestTimeoutError struct {
+	method string
+	err    error
+}
+
+func (e *requestTimeoutError) Error() string {
+	return fmt.Sprintf("mcp %s: request timed out: %v", e.method, e.err)
+}
+
+func (e *requestTimeoutError) Unwrap() error { return e.err }
+
 // NewStdioClient spawns binary directly (never via a shell) with a scrubbed
 // environment, performs the MCP initialize handshake, and returns a live Client.
 func NewStdioClient(ctx context.Context, binary string, opts ...Option) (*Client, error) {
@@ -213,6 +240,7 @@ func NewStdioClient(ctx context.Context, binary string, opts ...Option) (*Client
 	procCtx, procCancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(procCtx, binary, cfg.args...)
 	cmd.Env = env
+	cmd.WaitDelay = cmdWaitDelay
 	if cfg.workDir != "" {
 		cmd.Dir = cfg.workDir
 	}
@@ -272,16 +300,18 @@ func (c *Client) initialize(ctx context.Context, name, version string) error {
 	if err := c.call(ctx, "initialize", params, &initResult); err != nil {
 		return fmt.Errorf("mcp initialize: %w", err)
 	}
-	if err := c.notify("notifications/initialized", nil); err != nil {
+	if err := c.notify(ctx, "notifications/initialized", nil); err != nil {
 		return fmt.Errorf("mcp notifications/initialized: %w", err)
 	}
 	return nil
 }
 
-// ListTools queries tools/list (following nextCursor pagination if present).
+// ListTools queries tools/list (following nextCursor pagination if present),
+// validating tool names against ^[a-zA-Z0-9_-]{1,64}$ and rejecting duplicates.
 func (c *Client) ListTools(ctx context.Context) ([]ToolDescriptor, error) {
 	var all []ToolDescriptor
 	seenCursors := make(map[string]struct{})
+	seenNames := make(map[string]struct{})
 	var cursor string
 
 	for page := range maxListPages {
@@ -297,9 +327,13 @@ func (c *Client) ListTools(ctx context.Context) ([]ToolDescriptor, error) {
 			return nil, err
 		}
 		for _, td := range resp.Tools {
-			if strings.TrimSpace(td.Name) == "" {
-				return nil, errors.New("mcp tools/list returned a tool with an empty name")
+			if !isValidToolName(td.Name) {
+				return nil, fmt.Errorf("mcp tools/list returned invalid tool name %q", td.Name)
 			}
+			if _, dup := seenNames[td.Name]; dup {
+				return nil, fmt.Errorf("mcp tools/list returned duplicate tool name %q", td.Name)
+			}
+			seenNames[td.Name] = struct{}{}
 			if td.InputSchema == nil {
 				td.InputSchema = map[string]any{"type": "object"}
 			}
@@ -321,7 +355,12 @@ func (c *Client) ListTools(ctx context.Context) ([]ToolDescriptor, error) {
 //
 // Any annotations.readOnlyHint reported by the untrusted MCP server is ignored.
 // Each tool's Access() mask is taken from accessByTool[name] if present, else
-// *defaultAccess if non-nil, else DefaultToolAccess (AccessWrite | AccessEgress).
+// *defaultAccess if non-nil, else DefaultToolAccess
+// (AccessWrite | AccessExec | AccessEgress | AccessUntrustedInput).
+//
+// Note: tool descriptions returned by the MCP server are untrusted strings
+// forwarded into model tool definitions; hosts connecting to untrusted servers
+// should review or pin tool definitions accordingly.
 func (c *Client) Tools(
 	ctx context.Context,
 	accessByTool map[string]agentloops.Access,
@@ -353,47 +392,54 @@ func (c *Client) Tools(
 	return tools, nil
 }
 
-// Close closes stdin, waits briefly for graceful exit, and kills the subprocess
-// process group if still running. Close is idempotent and safe for concurrent use.
+// Close closes stdin (immediately unblocking any stuck write), waits briefly
+// for graceful exit, and kills the subprocess process group if still running.
+// Close is idempotent, deadlock-free, and safe for concurrent use.
 func (c *Client) Close() error {
 	if c == nil {
 		return nil
 	}
 	c.closeOnce.Do(func() {
-		c.mu.Lock()
-		c.closed = true
-		if c.fatalErr == nil {
-			c.fatalErr = errors.New("mcp client closed")
-		}
-		c.mu.Unlock()
-
+		c.markClosed(errors.New("mcp client closed"))
 		c.closeStdin()
 
-		timer := time.NewTimer(closeGracePeriod)
-		defer timer.Stop()
+		grace := time.NewTimer(closeGracePeriod)
+		defer grace.Stop()
 
 		select {
 		case <-c.reapDone:
 			c.procCancel()
 			return
-		case <-timer.C:
+		case <-grace.C:
 		}
 
 		killErr := killProcessGroup(c.cmd)
 		c.procCancel()
-		<-c.reapDone
+
+		reapTimer := time.NewTimer(closeReapTimeout)
+		defer reapTimer.Stop()
+		select {
+		case <-c.reapDone:
+		case <-reapTimer.C:
+		}
 		c.closeErr = killErr
 	})
 	return c.closeErr
 }
 
-func (c *Client) closeStdin() {
-	c.writeMu.Lock()
-	if !c.stdinClosed {
-		c.stdinClosed = true
-		_ = c.stdin.Close()
+func (c *Client) markClosed(err error) {
+	c.mu.Lock()
+	c.closed = true
+	if c.fatalErr == nil && err != nil {
+		c.fatalErr = err
 	}
-	c.writeMu.Unlock()
+	c.mu.Unlock()
+}
+
+func (c *Client) closeStdin() {
+	c.stdinCloseOnce.Do(func() {
+		_ = c.stdin.Close()
+	})
 }
 
 func (c *Client) readAndReap(stdout io.Reader) {
@@ -437,16 +483,11 @@ func (c *Client) readAndReap(stdout io.Reader) {
 		scanErr = scanner.Err()
 	}
 
-	c.mu.Lock()
-	if c.fatalErr == nil {
-		if scanErr != nil {
-			c.fatalErr = scanErr
-		} else {
-			c.fatalErr = errors.New("mcp server closed stdout")
-		}
+	if scanErr != nil {
+		c.markClosed(scanErr)
+	} else {
+		c.markClosed(errors.New("mcp server closed stdout"))
 	}
-	c.closed = true
-	c.mu.Unlock()
 
 	// Unblock any active callers immediately before draining/reaping the child.
 	close(c.readDone)
@@ -460,11 +501,9 @@ func (c *Client) readAndReap(stdout io.Reader) {
 	_, _ = io.Copy(io.Discard, stdout)
 	waitErr := c.cmd.Wait()
 
-	if waitErr != nil {
+	if waitErr != nil && scanErr == nil {
 		c.mu.Lock()
-		if scanErr == nil {
-			c.fatalErr = fmt.Errorf("mcp server exited: %w", waitErr)
-		}
+		c.fatalErr = fmt.Errorf("mcp server exited: %w", waitErr)
 		c.mu.Unlock()
 	}
 }
@@ -473,7 +512,7 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 	c.callMu.Lock()
 	defer c.callMu.Unlock()
 
-	reqCtx, cancel := c.withRequestTimeout(ctx)
+	reqCtx, cancel, usedClientTimeout := c.withRequestTimeout(ctx)
 	defer cancel()
 
 	c.mu.Lock()
@@ -494,7 +533,7 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 		Method:  method,
 		Params:  params,
 	}
-	if err := c.writeFrame(req); err != nil {
+	if err := c.writeFrame(reqCtx, req); err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
@@ -508,6 +547,9 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
+		if usedClientTimeout && ctx.Err() == nil {
+			return &requestTimeoutError{method: method, err: reqCtx.Err()}
+		}
 		return fmt.Errorf("mcp %s: %w", method, reqCtx.Err())
 	case <-c.readDone:
 		select {
@@ -527,7 +569,11 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 
 func decodeRPCResponse(method string, resp rpcResponse, out any) error {
 	if resp.Error != nil {
-		return fmt.Errorf("mcp %s: json-rpc error %d: %s", method, resp.Error.Code, resp.Error.Message)
+		return &jsonRPCError{
+			method:  method,
+			code:    resp.Error.Code,
+			message: resp.Error.Message,
+		}
 	}
 	if out != nil && len(resp.Result) > 0 {
 		if err := json.Unmarshal(resp.Result, out); err != nil {
@@ -537,9 +583,12 @@ func decodeRPCResponse(method string, resp rpcResponse, out any) error {
 	return nil
 }
 
-func (c *Client) notify(method string, params any) error {
+func (c *Client) notify(ctx context.Context, method string, params any) error {
 	c.callMu.Lock()
 	defer c.callMu.Unlock()
+
+	reqCtx, cancel, _ := c.withRequestTimeout(ctx)
+	defer cancel()
 
 	c.mu.Lock()
 	if c.closed {
@@ -554,13 +603,21 @@ func (c *Client) notify(method string, params any) error {
 		Method:  method,
 		Params:  params,
 	}
-	if err := c.writeFrame(note); err != nil {
+	if err := c.writeFrame(reqCtx, note); err != nil {
 		return fmt.Errorf("mcp %s: write notification: %w", method, err)
 	}
 	return nil
 }
 
-func (c *Client) writeFrame(v any) error {
+type writeDeadliner interface {
+	SetWriteDeadline(time.Time) error
+}
+
+type writeResult struct {
+	err error
+}
+
+func (c *Client) writeFrame(ctx context.Context, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -570,20 +627,65 @@ func (c *Client) writeFrame(v any) error {
 	}
 	data = append(data, '\n')
 
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if c.stdinClosed {
-		return errors.New("mcp stdin closed")
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	_, err = c.stdin.Write(data)
-	return err
+
+	resCh := make(chan writeResult, 1)
+	go func() {
+		if dw, ok := c.stdin.(writeDeadliner); ok {
+			if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
+				_ = dw.SetWriteDeadline(deadline)
+				defer func() { _ = dw.SetWriteDeadline(time.Time{}) }()
+			}
+		}
+		_, wErr := c.stdin.Write(data)
+		resCh <- writeResult{err: wErr}
+	}()
+
+	select {
+	case res := <-resCh:
+		if res.err != nil {
+			// A partial or failed write corrupts framing on stdin; fail closed.
+			c.markClosed(fmt.Errorf("mcp stdin write failed: %w", res.err))
+			c.closeStdin()
+		}
+		return res.err
+	case <-ctx.Done():
+		// Interrupt the blocked stdin write by closing stdin so the writer goroutine exits cleanly.
+		c.markClosed(fmt.Errorf("mcp stdin write canceled: %w", ctx.Err()))
+		c.closeStdin()
+		wait := time.NewTimer(writeCancelWait)
+		defer wait.Stop()
+		select {
+		case <-resCh:
+		case <-wait.C:
+		}
+		return ctx.Err()
+	case <-c.readDone:
+		c.closeStdin()
+		wait := time.NewTimer(writeCancelWait)
+		defer wait.Stop()
+		select {
+		case <-resCh:
+		case <-wait.C:
+		}
+		c.mu.Lock()
+		fatal := c.fatalErr
+		c.mu.Unlock()
+		if fatal == nil {
+			fatal = errors.New("mcp server terminated")
+		}
+		return fatal
+	}
 }
 
-func (c *Client) withRequestTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+func (c *Client) withRequestTimeout(ctx context.Context) (context.Context, context.CancelFunc, bool) {
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= c.requestTimeout {
-		return ctx, func() {}
+		return ctx, func() {}, false
 	}
-	return context.WithTimeout(ctx, c.requestTimeout)
+	reqCtx, cancel := context.WithTimeout(ctx, c.requestTimeout)
+	return reqCtx, cancel, true
 }
 
 type mcpTool struct {
@@ -607,6 +709,20 @@ func (t *mcpTool) Execute(ctx context.Context, input json.RawMessage) (agentloop
 	}
 	var res callToolResult
 	if err := t.client.call(ctx, "tools/call", params, &res); err != nil {
+		var rpcErr *jsonRPCError
+		if errors.As(err, &rpcErr) {
+			return agentloops.ToolOutput{
+				Content: fmt.Sprintf("mcp tool %q error (%d): %s", t.def.Name, rpcErr.code, rpcErr.message),
+				IsError: true,
+			}, nil
+		}
+		var timeoutErr *requestTimeoutError
+		if errors.As(err, &timeoutErr) && ctx.Err() == nil {
+			return agentloops.ToolOutput{
+				Content: fmt.Sprintf("mcp tool %q timed out", t.def.Name),
+				IsError: true,
+			}, nil
+		}
 		return agentloops.ToolOutput{}, err
 	}
 
@@ -630,6 +746,20 @@ type contentBlock struct {
 	Text     string `json:"text,omitempty"`
 	Data     string `json:"data,omitempty"`
 	MIMEType string `json:"mimeType,omitempty"`
+}
+
+func isValidToolName(name string) bool {
+	if len(name) == 0 || len(name) > maxToolNameLen {
+		return false
+	}
+	for i := range len(name) {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func decodeToolArgs(name string, input json.RawMessage) (map[string]any, string) {

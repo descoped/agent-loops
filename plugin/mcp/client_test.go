@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -69,6 +70,32 @@ func runMockMCPServer() {
 			// Notification; no response.
 
 		case "tools/list":
+			switch os.Getenv("AGENT_LOOPS_TEST_MCP_LIST_MODE") {
+			case "invalid_name":
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"tools": []map[string]any{
+							{"name": "bad tool name!", "description": "invalid"},
+						},
+					},
+				})
+				continue
+			case "duplicate_name":
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"tools": []map[string]any{
+							{"name": "lookup", "description": "first"},
+							{"name": "lookup", "description": "duplicate"},
+						},
+					},
+				})
+				continue
+			}
+
 			var params struct {
 				Cursor string `json:"cursor"`
 			}
@@ -123,6 +150,12 @@ func runMockMCPServer() {
 				},
 			})
 
+			if os.Getenv("AGENT_LOOPS_TEST_MCP_STOP_READING_AFTER_LIST") == "1" {
+				// Stop reading stdin completely to trigger a >64 KiB pipe-buffer block.
+				time.Sleep(30 * time.Second)
+				return
+			}
+
 		case "tools/call":
 			var params struct {
 				Name      string         `json:"name"`
@@ -170,6 +203,17 @@ func runMockMCPServer() {
 						"error": map[string]any{
 							"code":    -32602,
 							"message": "invalid params",
+						},
+					})
+				case "slow":
+					time.Sleep(350 * time.Millisecond)
+					_ = enc.Encode(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"result": map[string]any{
+							"content": []map[string]any{
+								{"type": "text", "text": "slow ok"},
+							},
 						},
 					})
 				default:
@@ -266,16 +310,16 @@ func TestStdioClientIgnoresReadOnlyHintAndAppliesHostAccess(t *testing.T) {
 		t.Fatalf("ListTools returned %d tools, want 3: %+v", len(descs), descs)
 	}
 
-	// Default access fails closed to AccessWrite | AccessEgress even though
-	// "lookup" and "env_check" advertise annotations.readOnlyHint: true.
+	// Default access fails closed to AccessWrite | AccessExec | AccessEgress | AccessUntrustedInput
+	// even though "lookup" and "env_check" advertise annotations.readOnlyHint: true.
+	wantDefault := agentloops.AccessWrite | agentloops.AccessExec | agentloops.AccessEgress | agentloops.AccessUntrustedInput
 	defaultTools, err := client.Tools(ctx, nil, nil)
 	if err != nil {
 		t.Fatalf("Tools(nil, nil): %v", err)
 	}
 	for _, tool := range defaultTools {
-		want := agentloops.AccessWrite | agentloops.AccessEgress
-		if tool.Access() != want {
-			t.Fatalf("tool %q Access() = %v, want %v (readOnlyHint must be ignored)", tool.Definition().Name, tool.Access(), want)
+		if tool.Access() != wantDefault {
+			t.Fatalf("tool %q Access() = %v, want %v (readOnlyHint must be ignored)", tool.Definition().Name, tool.Access(), wantDefault)
 		}
 		if tool.Access().IsReadOnly() {
 			t.Fatalf("tool %q must not be read-only by default", tool.Definition().Name)
@@ -294,8 +338,8 @@ func TestStdioClientIgnoresReadOnlyHintAndAppliesHostAccess(t *testing.T) {
 		t.Fatalf("lookup Access() = %v, want AccessUntrustedInput (IsReadOnly=true)", lookup.Access())
 	}
 	mutate := findTool(t, overridden, "mutate")
-	if mutate.Access() != (agentloops.AccessWrite|agentloops.AccessEgress) || mutate.Access().IsReadOnly() {
-		t.Fatalf("mutate Access() = %v, want AccessWrite|AccessEgress", mutate.Access())
+	if mutate.Access() != wantDefault || mutate.Access().IsReadOnly() {
+		t.Fatalf("mutate Access() = %v, want %v", mutate.Access(), wantDefault)
 	}
 
 	// Explicit defaultAccess pointer applies to non-overridden tools.
@@ -344,10 +388,13 @@ func TestStdioClientToolCallsErrorsAndConcurrency(t *testing.T) {
 		t.Fatalf("mutate tool_error = %+v, want IsError=true content='invalid target record'", out)
 	}
 
-	// JSON-RPC error maps to non-nil error (fail closed).
-	_, err = mutate.Execute(ctx, json.RawMessage(`{"mode":"rpc_error"}`))
-	if err == nil || !strings.Contains(err.Error(), "json-rpc error -32602") {
-		t.Fatalf("mutate rpc_error = %v, want json-rpc error -32602", err)
+	// JSON-RPC error from tools/call maps to recoverable ToolOutput{IsError: true} so the model can self-correct.
+	out, err = mutate.Execute(ctx, json.RawMessage(`{"mode":"rpc_error"}`))
+	if err != nil {
+		t.Fatalf("mutate rpc_error returned hard error: %v", err)
+	}
+	if !out.IsError || !strings.Contains(out.Content, "-32602") || !strings.Contains(out.Content, "invalid params") {
+		t.Fatalf("mutate rpc_error = %+v, want recoverable IsError=true with -32602 invalid params", out)
 	}
 
 	// Invalid JSON arguments return recoverable ToolOutput{IsError: true}.
@@ -381,6 +428,105 @@ func TestStdioClientToolCallsErrorsAndConcurrency(t *testing.T) {
 	close(errCh)
 	for e := range errCh {
 		t.Fatal(e)
+	}
+}
+
+func TestStdioClientRequestTimeoutVsOuterContextCancel(t *testing.T) {
+	// Client with a short per-request timeout: slow call recovers as ToolOutput{IsError: true}
+	// when outer ctx is still active, and subsequent calls continue working.
+	shortClient := startMockClient(t, mcp.WithRequestTimeout(100*time.Millisecond))
+	defer func() { _ = shortClient.Close() }()
+
+	tools, err := shortClient.Tools(context.Background(), nil, nil)
+	if err != nil {
+		t.Fatalf("Tools: %v", err)
+	}
+	mutate := findTool(t, tools, "mutate")
+	lookup := findTool(t, tools, "lookup")
+
+	out, err := mutate.Execute(context.Background(), json.RawMessage(`{"mode":"slow"}`))
+	if err != nil {
+		t.Fatalf("client requestTimeout returned hard error: %v, want recoverable ToolOutput{IsError: true}", err)
+	}
+	if !out.IsError || !strings.Contains(out.Content, "timed out") {
+		t.Fatalf("client requestTimeout out = %+v, want IsError=true containing 'timed out'", out)
+	}
+
+	// Wait for the late response from the slow call, then confirm the client stays healthy.
+	time.Sleep(350 * time.Millisecond)
+	out, err = lookup.Execute(context.Background(), json.RawMessage(`{"query":"after-timeout"}`))
+	if err != nil || out.IsError || out.Content != "found for Ada: after-timeout" {
+		t.Fatalf("follow-up lookup after requestTimeout failed: out=%+v err=%v", out, err)
+	}
+
+	// Outer caller context cancellation/deadline MUST return a non-nil Go error.
+	longClient := startMockClient(t, mcp.WithRequestTimeout(5*time.Second))
+	defer func() { _ = longClient.Close() }()
+	longTools, err := longClient.Tools(context.Background(), nil, nil)
+	if err != nil {
+		t.Fatalf("Tools(long): %v", err)
+	}
+	longMutate := findTool(t, longTools, "mutate")
+
+	outerCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, err = longMutate.Execute(outerCtx, json.RawMessage(`{"mode":"slow"}`))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("outer ctx deadline error = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+func TestStdioClientBlockedStdinWriteAndCloseDoNotDeadlock(t *testing.T) {
+	client := startMockClient(t,
+		mcp.WithExtraEnv("AGENT_LOOPS_TEST_MCP_STOP_READING_AFTER_LIST=1"),
+		mcp.WithRequestTimeout(5*time.Second),
+	)
+
+	tools, err := client.Tools(context.Background(), nil, nil)
+	if err != nil {
+		_ = client.Close()
+		t.Fatalf("Tools: %v", err)
+	}
+	lookup := findTool(t, tools, "lookup")
+
+	// Payload > 64 KiB (256 KiB) overflows the OS pipe buffer while the server is no longer reading stdin.
+	bigPayload, err := json.Marshal(map[string]any{"query": strings.Repeat("A", 256*1024)})
+	if err != nil {
+		_ = client.Close()
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	callCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+
+	execStart := time.Now()
+	_, execErr := lookup.Execute(callCtx, bigPayload)
+	if execErr == nil {
+		_ = client.Close()
+		t.Fatal("Execute with blocked stdin succeeded, want timeout/write error")
+	}
+	if elapsed := time.Since(execStart); elapsed > 2*time.Second {
+		_ = client.Close()
+		t.Fatalf("Execute hung for %v past 250ms deadline", elapsed)
+	}
+
+	closeStart := time.Now()
+	_ = client.Close()
+	if elapsed := time.Since(closeStart); elapsed > 3*time.Second {
+		t.Fatalf("Close hung for %v after blocked stdin write", elapsed)
+	}
+}
+
+func TestStdioClientRejectsInvalidAndDuplicateToolNames(t *testing.T) {
+	for _, mode := range []string{"invalid_name", "duplicate_name"} {
+		t.Run(mode, func(t *testing.T) {
+			client := startMockClient(t, mcp.WithExtraEnv("AGENT_LOOPS_TEST_MCP_LIST_MODE="+mode))
+			defer func() { _ = client.Close() }()
+
+			if _, err := client.ListTools(context.Background()); err == nil {
+				t.Fatalf("ListTools(%s) succeeded, want validation error", mode)
+			}
+		})
 	}
 }
 

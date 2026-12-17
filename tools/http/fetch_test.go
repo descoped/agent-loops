@@ -87,12 +87,14 @@ func TestIsBlockedIP(t *testing.T) {
 		"169.254.0.1",
 		"fe80::1",
 		"fe80::1%eth0",
-		// IPv4-mapped IPv6
+		// IPv4-mapped & IPv4-compatible IPv6
 		"::ffff:169.254.169.254",
 		"::ffff:127.0.0.1",
 		"::ffff:10.0.0.1",
 		"::ffff:192.168.1.1",
 		"::ffff:100.64.0.1",
+		"::7f00:1",
+		"::a9fe:a9fe",
 		// Carrier-grade NAT
 		"100.64.0.1",
 		"100.127.255.254",
@@ -104,9 +106,10 @@ func TestIsBlockedIP(t *testing.T) {
 		"224.0.0.1",
 		"ff02::1",
 		"ff01::1",
-		// Documentation / benchmark / reserved / broadcast / NAT64
+		// Documentation / benchmark / reserved / broadcast / 6to4 / NAT64
 		"192.0.0.1",
 		"192.0.2.1",
+		"192.88.99.1",
 		"198.18.0.1",
 		"198.51.100.1",
 		"203.0.113.1",
@@ -155,7 +158,7 @@ func TestIsBlockedIP(t *testing.T) {
 			t.Errorf("isBlockedIP(%q, true) = true, want false", raw)
 		}
 	}
-	for _, raw := range []string{"169.254.169.254", "::ffff:169.254.169.254", "10.0.0.1", "192.168.1.1", "100.64.0.1", "fc00::1", "fe80::1", "0.0.0.0"} {
+	for _, raw := range []string{"169.254.169.254", "::ffff:169.254.169.254", "::7f00:1", "::a9fe:a9fe", "192.88.99.1", "10.0.0.1", "192.168.1.1", "100.64.0.1", "fc00::1", "fe80::1", "0.0.0.0"} {
 		ip := netip.MustParseAddr(raw)
 		if !isBlockedIP(ip, true) {
 			t.Errorf("isBlockedIP(%q, true) = false, want true", raw)

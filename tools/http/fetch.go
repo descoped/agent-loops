@@ -45,6 +45,7 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("172.16.0.0/12"),   // RFC 1918 private
 	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
 	netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1 documentation
+	netip.MustParsePrefix("192.88.99.0/24"),  // 6to4 relay anycast (deprecated)
 	netip.MustParsePrefix("192.168.0.0/16"),  // RFC 1918 private
 	netip.MustParsePrefix("198.18.0.0/15"),   // Benchmarking
 	netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2 documentation
@@ -53,7 +54,7 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),     // Reserved & broadcast (255.255.255.255/32)
 
 	// IPv6 special-purpose ranges.
-	netip.MustParsePrefix("::/128"),         // Unspecified
+	netip.MustParsePrefix("::/96"),          // IPv4-compatible IPv6 (deprecated, includes ::/128)
 	netip.MustParsePrefix("::1/128"),        // Loopback
 	netip.MustParsePrefix("64:ff9b::/96"),   // NAT64 well-known prefix
 	netip.MustParsePrefix("64:ff9b:1::/48"), // NAT64 local-use prefix
@@ -252,12 +253,13 @@ func (f *fetcher) buildHTTPClient() *http.Client {
 
 	transport := &http.Transport{
 		// Explicitly nil so HTTP_PROXY/HTTPS_PROXY environment variables cannot bypass dial-time IP checks.
-		Proxy:                 nil,
-		DialContext:           dialer.DialContext,
-		ForceAttemptHTTP2:     true,
-		DisableKeepAlives:     true,
-		TLSHandshakeTimeout:   min(f.cfg.timeout, 10*time.Second),
-		ResponseHeaderTimeout: f.cfg.timeout,
+		Proxy:                  nil,
+		DialContext:            dialer.DialContext,
+		ForceAttemptHTTP2:      true,
+		DisableKeepAlives:      true,
+		MaxResponseHeaderBytes: 64 * 1024,
+		TLSHandshakeTimeout:    min(f.cfg.timeout, 10*time.Second),
+		ResponseHeaderTimeout:  f.cfg.timeout,
 	}
 
 	return &http.Client{
