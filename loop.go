@@ -96,7 +96,8 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			return fail(r, nil)
 		}
 		tc := TurnContext{TurnIndex: turn, Revision: shared.Revision, Phase: phase, ProviderKind: activeKind, ContextWindow: ctxWindow, Usage: tracker.Usage(), LastFinishReason: lastFinish, ConsecutiveToolErrors: toolErrs, LastModel: lastModel}
-		if cfg.Compactor != nil && turn > 0 && !finalizing {
+		_, wasPaused := lastFinish.(llmclient.FinishReasonPaused)
+		if cfg.Compactor != nil && turn > 0 && !finalizing && !wasPaused {
 			compacted, err := cfg.Compactor.Compact(gctx, slices.Clone(convMsgs), tc)
 			if err != nil {
 				return fail(stopOrErr(), err)
@@ -312,7 +313,6 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				toolErrs = 0
 			}
 		case llmclient.FinishReasonPaused:
-			phase = TurnPhaseToolFollowup
 			continue
 		case llmclient.FinishReasonEndTurn, llmclient.FinishReasonStopSequence:
 			if cfg.ArtifactSchema == nil {
@@ -357,7 +357,7 @@ func prepareLoop(cfg LoopConfig, req RunRequest) (map[string]Tool, *llmclient.Me
 		}
 		tools[name] = t
 	}
-	if err := checkUntrustedExec(cfg.Tools, cfg.AcceptUntrustedExec); err != nil {
+	if err := checkUntrustedExec(cfg.Tools, len(cfg.ProviderTools) > 0, cfg.AcceptUntrustedExec); err != nil {
 		return nil, nil, nil, err
 	}
 	var sys *llmclient.Message
@@ -501,8 +501,11 @@ func truncateToolOutput(s string, maxBytes int) string {
 	return s[:cut] + truncatedMarker
 }
 
-func checkUntrustedExec(tools []Tool, accept bool) error {
+func checkUntrustedExec(tools []Tool, hasProviderTools, accept bool) error {
 	var u Access
+	if hasProviderTools {
+		u = AccessUntrustedInput | AccessEgress
+	}
 	for _, t := range tools {
 		u |= t.Access()
 	}

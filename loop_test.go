@@ -1794,4 +1794,109 @@ func TestLoopProviderToolsPausedTurnAndOpacity(t *testing.T) {
 			t.Fatalf("expected completed, got stop=%s content=%q err=%v", res2.StopReason, res2.Artifact.Content, res2.Err)
 		}
 	})
+
+	t.Run("ProviderTools count as untrusted input and egress for AcceptUntrustedExec lint", func(t *testing.T) {
+		execTool := funcTool{
+			def:    llmclient.ToolDefinition{Name: "run_cmd", Description: "exec", InputSchema: map[string]any{"type": "object"}},
+			access: agentloops.AccessExec,
+			fn: func(_ context.Context, _ json.RawMessage) (agentloops.ToolOutput, error) {
+				return agentloops.ToolOutput{Content: "ok"}, nil
+			},
+		}
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse, llmclient.CapabilityWebFetch)
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov,
+			TurnSelector:   agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Tools:          []agentloops.Tool{execTool},
+			ProviderTools:  []llmclient.ProviderTool{llmclient.WebFetchTool{}},
+			Budget:         agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "run-pt-trifecta", Prompt: agentloops.Prompt{Task: "go"}})
+		if res.StopReason != agentloops.StopError || res.Err == nil || !strings.Contains(res.Err.Error(), "AcceptUntrustedExec") {
+			t.Fatalf("expected AcceptUntrustedExec refusal for ProviderTools + AccessExec, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+		if len(prov.recordedCalls()) != 0 {
+			t.Fatalf("expected 0 provider calls when trifecta refused, got %d", len(prov.recordedCalls()))
+		}
+		resOK := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider:      prov,
+			TurnSelector:        agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Tools:               []agentloops.Tool{execTool},
+			ProviderTools:       []llmclient.ProviderTool{llmclient.WebFetchTool{}},
+			AcceptUntrustedExec: true,
+			Budget:              agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "run-pt-trifecta-ok", Prompt: agentloops.Prompt{Task: "go"}})
+		if resOK.StopReason != agentloops.StopCompleted || resOK.Err != nil {
+			t.Fatalf("expected completion with AcceptUntrustedExec=true, got stop=%s err=%v", resOK.StopReason, resOK.Err)
+		}
+	})
+
+	t.Run("FinishReasonPaused preserves phase and skips compaction before continuation", func(t *testing.T) {
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion, llmclient.CapabilityStructuredOutputs)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			switch callIdx {
+			case 0:
+				// Initial turn finishes -> triggers finalize turn.
+				return &llmclient.LlmResponse{
+					Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "draft"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+				}, nil
+			case 1:
+				// Finalize turn pauses.
+				return &llmclient.LlmResponse{
+					Content:      []llmclient.ContentBlock{llmclient.ProviderToolBlock{Provider: llmclient.ProviderKindAnthropic, Data: map[string]any{"type": "server_tool_use"}}},
+					FinishReason: llmclient.FinishReasonPaused{},
+					ModelID:      req.Model,
+				}, nil
+			default:
+				return &llmclient.LlmResponse{
+					Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"final"}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+				}, nil
+			}
+		}
+		var phases []agentloops.TurnPhase
+		selector := agentloops.TurnSelectorFunc(func(_ context.Context, tc agentloops.TurnContext) (agentloops.TurnTarget, error) {
+			phases = append(phases, tc.Phase)
+			return agentloops.TurnTarget{ModelOrAlias: "claude-sonnet-4-6", MaxTokens: 64}, nil
+		})
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov,
+			TurnSelector:   selector,
+			ArtifactSchema: &agentloops.ArtifactSchema{Name: "out", Schema: map[string]any{"type": "object"}},
+			Budget:         agentloops.Budget{MaxTurns: 4},
+		}, agentloops.RunRequest{RunID: "run-paused-finalize", Prompt: agentloops.Prompt{Task: "go"}})
+		if res.StopReason != agentloops.StopCompleted || res.Err != nil {
+			t.Fatalf("expected completed, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+		if len(phases) != 3 || phases[1] != agentloops.TurnPhaseFinalize || phases[2] != agentloops.TurnPhaseFinalize {
+			t.Fatalf("expected finalize phase preserved across pause, got %v", phases)
+		}
+
+		// Also verify compactor is skipped right after FinishReasonPaused on a non-finalize turn.
+		var compacted atomic.Int32
+		prov2 := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion)
+		prov2.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			if callIdx == 0 {
+				return &llmclient.LlmResponse{
+					Content:      []llmclient.ContentBlock{llmclient.ProviderToolBlock{Provider: llmclient.ProviderKindAnthropic, Data: map[string]any{"type": "server_tool_use"}}},
+					FinishReason: llmclient.FinishReasonPaused{},
+					ModelID:      req.Model,
+				}, nil
+			}
+			return &llmclient.LlmResponse{
+				Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "done"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+			}, nil
+		}
+		comp := compactorFunc(func(_ context.Context, msgs []llmclient.Message, _ agentloops.TurnContext) ([]llmclient.Message, error) {
+			compacted.Add(1)
+			return msgs, nil
+		})
+		res2 := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov2,
+			TurnSelector:   agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Compactor:      comp,
+			Budget:         agentloops.Budget{MaxTurns: 3},
+		}, agentloops.RunRequest{RunID: "run-paused-no-compact", Prompt: agentloops.Prompt{Task: "go"}})
+		if res2.StopReason != agentloops.StopCompleted || compacted.Load() != 0 {
+			t.Fatalf("expected completed with 0 compactions after pause, got stop=%s compacted=%d err=%v", res2.StopReason, compacted.Load(), res2.Err)
+		}
+	})
 }
