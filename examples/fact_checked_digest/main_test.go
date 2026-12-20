@@ -29,10 +29,7 @@ func (p *scriptedReplaySource) AuthMode() llmclient.ProviderAuthMode {
 	return llmclient.AuthModeUnspecified
 }
 func (p *scriptedReplaySource) Capabilities() llmclient.CapabilitySet { return p.caps.Clone() }
-func (p *scriptedReplaySource) CapabilitiesFor(_ string) llmclient.CapabilitySet {
-	return p.caps.Clone()
-}
-func (p *scriptedReplaySource) MinOutputTokens() uint32 { return 1 }
+func (p *scriptedReplaySource) MinOutputTokens() uint32               { return 1 }
 func (p *scriptedReplaySource) Dispatch(_ context.Context, _ llmclient.LlmRequest) (*llmclient.LlmResponse, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

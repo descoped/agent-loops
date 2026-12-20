@@ -26,6 +26,7 @@ type LoopConfig struct {
 	SingleProvider      llmclient.LlmProvider
 	TurnSelector        TurnSelector
 	Tools               []Tool
+	ProviderTools       []llmclient.ProviderTool
 	ArtifactSchema      *ArtifactSchema
 	Budget              Budget
 	KillSwitch          KillSwitch
@@ -95,7 +96,8 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			return fail(r, nil)
 		}
 		tc := TurnContext{TurnIndex: turn, Revision: shared.Revision, Phase: phase, ProviderKind: activeKind, ContextWindow: ctxWindow, Usage: tracker.Usage(), LastFinishReason: lastFinish, ConsecutiveToolErrors: toolErrs, LastModel: lastModel}
-		if cfg.Compactor != nil && turn > 0 && !finalizing {
+		_, wasPaused := lastFinish.(llmclient.FinishReasonPaused)
+		if cfg.Compactor != nil && turn > 0 && !finalizing && !wasPaused {
 			compacted, err := cfg.Compactor.Compact(gctx, slices.Clone(convMsgs), tc)
 			if err != nil {
 				return fail(stopOrErr(), err)
@@ -135,7 +137,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				toolDefs = append(toolDefs, t.Definition())
 			}
 			if cfg.ArtifactSchema != nil && slices.ContainsFunc(candidates, func(c ResolvedRoute) bool {
-				return !c.Provider.CapabilitiesFor(c.CanonicalModel).Has(llmclient.CapabilityStructuredOutputs)
+				return !c.Provider.Capabilities().Has(llmclient.CapabilityStructuredOutputs)
 			}) {
 				name := strings.TrimSpace(cfg.ArtifactSchema.Name)
 				if _, dup := toolMap[name]; dup {
@@ -146,7 +148,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			}
 		}
 		if finalizing {
-			if route.Provider.CapabilitiesFor(route.CanonicalModel).Has(llmclient.CapabilityStructuredOutputs) {
+			if route.Provider.Capabilities().Has(llmclient.CapabilityStructuredOutputs) {
 				finalizeCoerced = false
 				target.ResponseFormat, target.ToolChoice = llmclient.ResponseFormatJSONSchema{Name: cfg.ArtifactSchema.Name, Schema: cfg.ArtifactSchema.Schema}, llmclient.ToolChoiceNone{}
 			} else if coerceTool != "" {
@@ -165,7 +167,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		}
 		if target.Stream {
 			for _, c := range candidates {
-				if !c.Provider.CapabilitiesFor(c.CanonicalModel).Has(llmclient.CapabilityStreaming) {
+				if !c.Provider.Capabilities().Has(llmclient.CapabilityStreaming) {
 					return fail(StopError, fmt.Errorf("stream target %q lacks streaming capability", c.CanonicalModel))
 				}
 			}
@@ -187,7 +189,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			reasoning = &re
 		}
 		llmReq := llmclient.LlmRequest{
-			Model: route.CanonicalModel, Messages: allMsgs(), MaxTokens: clamped, Tools: slices.Clone(toolDefs),
+			Model: route.CanonicalModel, Messages: allMsgs(), MaxTokens: clamped, Tools: slices.Clone(toolDefs), ProviderTools: slices.Clone(cfg.ProviderTools),
 			ToolChoice: target.ToolChoice, ResponseFormat: target.ResponseFormat, Sampling: target.Sampling, Reasoning: reasoning, PromptCaching: target.PromptCaching,
 		}
 		emit(TraceEvent{TurnIndex: turn, Kind: TraceTurnStart, Model: route.CanonicalModel, ProviderKind: route.ProviderKind})
@@ -310,6 +312,8 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			} else {
 				toolErrs = 0
 			}
+		case llmclient.FinishReasonPaused:
+			continue
 		case llmclient.FinishReasonEndTurn, llmclient.FinishReasonStopSequence:
 			if cfg.ArtifactSchema == nil {
 				res.StopReason, res.Artifact = StopCompleted, Artifact{Format: "text", Content: resp.Text()}
@@ -353,7 +357,7 @@ func prepareLoop(cfg LoopConfig, req RunRequest) (map[string]Tool, *llmclient.Me
 		}
 		tools[name] = t
 	}
-	if err := checkUntrustedExec(cfg.Tools, cfg.AcceptUntrustedExec); err != nil {
+	if err := checkUntrustedExec(cfg.Tools, len(cfg.ProviderTools) > 0, cfg.AcceptUntrustedExec); err != nil {
 		return nil, nil, nil, err
 	}
 	var sys *llmclient.Message
@@ -445,7 +449,7 @@ func hasOpaqueBlocks(msgs []llmclient.Message) bool {
 	for _, m := range msgs {
 		for _, block := range m.Content {
 			switch b := block.(type) {
-			case llmclient.ThinkingBlock, llmclient.RedactedThinkingBlock:
+			case llmclient.ThinkingBlock, llmclient.RedactedThinkingBlock, llmclient.ProviderToolBlock:
 				return true
 			case llmclient.ToolUseBlock:
 				if b.Signature != nil && *b.Signature != "" {
@@ -463,7 +467,7 @@ func stripThinking(msgs []llmclient.Message) []llmclient.Message {
 		var blocks []llmclient.ContentBlock
 		for _, block := range m.Content {
 			switch b := block.(type) {
-			case llmclient.ThinkingBlock, llmclient.RedactedThinkingBlock:
+			case llmclient.ThinkingBlock, llmclient.RedactedThinkingBlock, llmclient.ProviderToolBlock:
 			case llmclient.ToolUseBlock:
 				b.Signature = nil
 				blocks = append(blocks, b)
@@ -497,8 +501,11 @@ func truncateToolOutput(s string, maxBytes int) string {
 	return s[:cut] + truncatedMarker
 }
 
-func checkUntrustedExec(tools []Tool, accept bool) error {
+func checkUntrustedExec(tools []Tool, hasProviderTools, accept bool) error {
 	var u Access
+	if hasProviderTools {
+		u = AccessUntrustedInput | AccessEgress
+	}
 	for _, t := range tools {
 		u |= t.Access()
 	}

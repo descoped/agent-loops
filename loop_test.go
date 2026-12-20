@@ -1660,3 +1660,243 @@ func TestLoopStreamingMidStreamCancelKillSwitchAndSlowConsumer(t *testing.T) {
 		}
 	})
 }
+
+func TestLoopProviderToolsPausedTurnAndOpacity(t *testing.T) {
+	t.Run("FinishReasonPaused continues turn with provider_tools and tracks web_search_requests", func(t *testing.T) {
+		searches := uint64(2)
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic,
+			llmclient.CapabilityBasicCompletion, llmclient.CapabilityWebSearch)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			if len(req.ProviderTools) != 1 || req.ProviderTools[0].ProviderToolKind() != "web_search" {
+				t.Errorf("call %d missing provider_tools: %+v", callIdx, req.ProviderTools)
+			}
+			if callIdx == 0 {
+				return &llmclient.LlmResponse{
+					Content: []llmclient.ContentBlock{
+						llmclient.ProviderToolBlock{Provider: llmclient.ProviderKindAnthropic, Data: map[string]any{"type": "server_tool_use", "id": "srv_1"}},
+					},
+					FinishReason: llmclient.FinishReasonPaused{},
+					Usage:        llmclient.TokenUsage{InputTokens: 20, OutputTokens: 10, WebSearchRequests: &searches},
+					ModelID:      req.Model,
+				}, nil
+			}
+			// Turn 1 must send the trailing assistant message directly without appending a synthetic user turn.
+			last := req.Messages[len(req.Messages)-1]
+			if last.Role != llmclient.RoleAssistant {
+				t.Errorf("expected trailing assistant message on paused continuation, got %s", last.Role)
+			}
+			return &llmclient.LlmResponse{
+				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "Final searched answer."}},
+				FinishReason: llmclient.FinishReasonEndTurn{},
+				Usage:        llmclient.TokenUsage{InputTokens: 30, OutputTokens: 15},
+				ModelID:      req.Model,
+			}, nil
+		}
+
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov,
+			TurnSelector:   agentloops.StaticTurn("claude-sonnet-4-6", 128),
+			ProviderTools:  []llmclient.ProviderTool{llmclient.WebSearchTool{}},
+			Budget:         agentloops.Budget{MaxTurns: 4},
+		}, agentloops.RunRequest{RunID: "run-paused", Prompt: agentloops.Prompt{Task: "search"}})
+
+		if res.StopReason != agentloops.StopCompleted || res.Err != nil {
+			t.Fatalf("expected completed, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+		if res.Artifact.Content != "Final searched answer." {
+			t.Fatalf("unexpected artifact: %q", res.Artifact.Content)
+		}
+		if res.Usage.Turns != 2 || res.Usage.WebSearchRequests != 2 {
+			t.Fatalf("expected 2 turns and 2 web_search_requests, got %+v", res.Usage)
+		}
+	})
+
+	t.Run("FinishReasonPaused respects MaxTurns budget", func(t *testing.T) {
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+			return &llmclient.LlmResponse{
+				Content:      []llmclient.ContentBlock{llmclient.ProviderToolBlock{Provider: llmclient.ProviderKindAnthropic, Data: map[string]any{"type": "server_tool_use"}}},
+				FinishReason: llmclient.FinishReasonPaused{},
+				Usage:        llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5},
+				ModelID:      req.Model,
+			}, nil
+		}
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov,
+			TurnSelector:   agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Budget:         agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "run-paused-cap", Prompt: agentloops.Prompt{Task: "loop"}})
+		if res.StopReason != agentloops.StopMaxTurns || res.Usage.Turns != 2 {
+			t.Fatalf("expected StopMaxTurns after 2 turns, got stop=%s turns=%d err=%v", res.StopReason, res.Usage.Turns, res.Err)
+		}
+	})
+
+	t.Run("ProviderToolBlock enforces entry provider match and is stripped on compaction", func(t *testing.T) {
+		prov := newStubProvider("oai", llmclient.ProviderKindOpenAI)
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov,
+			TurnSelector:   agentloops.StaticTurn("gpt-5.4", 64),
+			Budget:         agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{
+			RunID: "run-opaque-pt",
+			Messages: []llmclient.Message{
+				llmclient.UserMessage("hi"),
+				{Role: llmclient.RoleAssistant, Content: []llmclient.ContentBlock{
+					llmclient.ProviderToolBlock{Provider: llmclient.ProviderKindAnthropic, Data: map[string]any{"id": "1"}},
+				}},
+			},
+			// Missing MessagesProviderKind must fail closed when opaque ProviderToolBlock is present.
+		})
+		if res.StopReason != agentloops.StopError || res.Err == nil {
+			t.Fatalf("expected fail-closed StopError for ProviderToolBlock without matching MessagesProviderKind, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+
+		ant := newStubProvider("ant", llmclient.ProviderKindAnthropic)
+		ant.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			if callIdx == 0 {
+				return &llmclient.LlmResponse{
+					Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "t1", Name: "noop"}},
+					FinishReason: llmclient.FinishReasonToolUse{},
+					ModelID:      req.Model,
+				}, nil
+			}
+			for _, m := range req.Messages {
+				for _, b := range m.Content {
+					if _, isPT := b.(llmclient.ProviderToolBlock); isPT {
+						t.Errorf("compaction must strip ProviderToolBlock, found in %+v", req.Messages)
+					}
+				}
+			}
+			return &llmclient.LlmResponse{
+				Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "stripped ok"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+			}, nil
+		}
+		noop := funcTool{
+			def: llmclient.ToolDefinition{Name: "noop", Description: "noop", InputSchema: map[string]any{"type": "object"}},
+			fn: func(_ context.Context, _ json.RawMessage) (agentloops.ToolOutput, error) {
+				return agentloops.ToolOutput{Content: "ok"}, nil
+			},
+		}
+		compactor := compactorFunc(func(_ context.Context, _ []llmclient.Message, _ agentloops.TurnContext) ([]llmclient.Message, error) {
+			return []llmclient.Message{
+				llmclient.UserMessage("summary"),
+				{Role: llmclient.RoleAssistant, Content: []llmclient.ContentBlock{
+					llmclient.ProviderToolBlock{Provider: llmclient.ProviderKindAnthropic, Data: map[string]any{"id": "1"}},
+					llmclient.TextBlock{Text: "kept text"},
+				}},
+			}, nil
+		})
+		res2 := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: ant, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Tools: []agentloops.Tool{noop}, Compactor: compactor, Budget: agentloops.Budget{MaxTurns: 3},
+		}, agentloops.RunRequest{RunID: "run-compact-pt", Prompt: agentloops.Prompt{Task: "go"}})
+		if res2.StopReason != agentloops.StopCompleted || res2.Artifact.Content != "stripped ok" {
+			t.Fatalf("expected completed, got stop=%s content=%q err=%v", res2.StopReason, res2.Artifact.Content, res2.Err)
+		}
+	})
+
+	t.Run("ProviderTools count as untrusted input and egress for AcceptUntrustedExec lint", func(t *testing.T) {
+		execTool := funcTool{
+			def:    llmclient.ToolDefinition{Name: "run_cmd", Description: "exec", InputSchema: map[string]any{"type": "object"}},
+			access: agentloops.AccessExec,
+			fn: func(_ context.Context, _ json.RawMessage) (agentloops.ToolOutput, error) {
+				return agentloops.ToolOutput{Content: "ok"}, nil
+			},
+		}
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse, llmclient.CapabilityWebFetch)
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov,
+			TurnSelector:   agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Tools:          []agentloops.Tool{execTool},
+			ProviderTools:  []llmclient.ProviderTool{llmclient.WebFetchTool{}},
+			Budget:         agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "run-pt-trifecta", Prompt: agentloops.Prompt{Task: "go"}})
+		if res.StopReason != agentloops.StopError || res.Err == nil || !strings.Contains(res.Err.Error(), "AcceptUntrustedExec") {
+			t.Fatalf("expected AcceptUntrustedExec refusal for ProviderTools + AccessExec, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+		if len(prov.recordedCalls()) != 0 {
+			t.Fatalf("expected 0 provider calls when trifecta refused, got %d", len(prov.recordedCalls()))
+		}
+		resOK := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider:      prov,
+			TurnSelector:        agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Tools:               []agentloops.Tool{execTool},
+			ProviderTools:       []llmclient.ProviderTool{llmclient.WebFetchTool{}},
+			AcceptUntrustedExec: true,
+			Budget:              agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "run-pt-trifecta-ok", Prompt: agentloops.Prompt{Task: "go"}})
+		if resOK.StopReason != agentloops.StopCompleted || resOK.Err != nil {
+			t.Fatalf("expected completion with AcceptUntrustedExec=true, got stop=%s err=%v", resOK.StopReason, resOK.Err)
+		}
+	})
+
+	t.Run("FinishReasonPaused preserves phase and skips compaction before continuation", func(t *testing.T) {
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion, llmclient.CapabilityStructuredOutputs)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			switch callIdx {
+			case 0:
+				// Initial turn finishes -> triggers finalize turn.
+				return &llmclient.LlmResponse{
+					Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "draft"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+				}, nil
+			case 1:
+				// Finalize turn pauses.
+				return &llmclient.LlmResponse{
+					Content:      []llmclient.ContentBlock{llmclient.ProviderToolBlock{Provider: llmclient.ProviderKindAnthropic, Data: map[string]any{"type": "server_tool_use"}}},
+					FinishReason: llmclient.FinishReasonPaused{},
+					ModelID:      req.Model,
+				}, nil
+			default:
+				return &llmclient.LlmResponse{
+					Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"final"}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+				}, nil
+			}
+		}
+		var phases []agentloops.TurnPhase
+		selector := agentloops.TurnSelectorFunc(func(_ context.Context, tc agentloops.TurnContext) (agentloops.TurnTarget, error) {
+			phases = append(phases, tc.Phase)
+			return agentloops.TurnTarget{ModelOrAlias: "claude-sonnet-4-6", MaxTokens: 64}, nil
+		})
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov,
+			TurnSelector:   selector,
+			ArtifactSchema: &agentloops.ArtifactSchema{Name: "out", Schema: map[string]any{"type": "object"}},
+			Budget:         agentloops.Budget{MaxTurns: 4},
+		}, agentloops.RunRequest{RunID: "run-paused-finalize", Prompt: agentloops.Prompt{Task: "go"}})
+		if res.StopReason != agentloops.StopCompleted || res.Err != nil {
+			t.Fatalf("expected completed, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+		if len(phases) != 3 || phases[1] != agentloops.TurnPhaseFinalize || phases[2] != agentloops.TurnPhaseFinalize {
+			t.Fatalf("expected finalize phase preserved across pause, got %v", phases)
+		}
+
+		// Also verify compactor is skipped right after FinishReasonPaused on a non-finalize turn.
+		var compacted atomic.Int32
+		prov2 := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion)
+		prov2.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			if callIdx == 0 {
+				return &llmclient.LlmResponse{
+					Content:      []llmclient.ContentBlock{llmclient.ProviderToolBlock{Provider: llmclient.ProviderKindAnthropic, Data: map[string]any{"type": "server_tool_use"}}},
+					FinishReason: llmclient.FinishReasonPaused{},
+					ModelID:      req.Model,
+				}, nil
+			}
+			return &llmclient.LlmResponse{
+				Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "done"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+			}, nil
+		}
+		comp := compactorFunc(func(_ context.Context, msgs []llmclient.Message, _ agentloops.TurnContext) ([]llmclient.Message, error) {
+			compacted.Add(1)
+			return msgs, nil
+		})
+		res2 := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov2,
+			TurnSelector:   agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Compactor:      comp,
+			Budget:         agentloops.Budget{MaxTurns: 3},
+		}, agentloops.RunRequest{RunID: "run-paused-no-compact", Prompt: agentloops.Prompt{Task: "go"}})
+		if res2.StopReason != agentloops.StopCompleted || compacted.Load() != 0 {
+			t.Fatalf("expected completed with 0 compactions after pause, got stop=%s compacted=%d err=%v", res2.StopReason, compacted.Load(), res2.Err)
+		}
+	})
+}

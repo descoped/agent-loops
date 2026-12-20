@@ -1,6 +1,7 @@
 package agentloops
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -124,22 +125,17 @@ type Budget struct {
 }
 
 func (b Budget) EffectiveMaxToolOutputBytes() int {
-	if b.MaxToolOutputBytes > 0 {
-		return b.MaxToolOutputBytes
-	}
-	return DefaultMaxToolOutputBytes
+	return cmp.Or(max(b.MaxToolOutputBytes, 0), DefaultMaxToolOutputBytes)
 }
 func (b Budget) EffectiveKillSwitchPoll() time.Duration {
-	if b.KillSwitchPoll > 0 {
-		return b.KillSwitchPoll.Std()
-	}
-	return DefaultKillSwitchPoll
+	return cmp.Or(max(b.KillSwitchPoll.Std(), 0), DefaultKillSwitchPoll)
 }
 
 type Usage struct {
 	InputTokens       uint64        `json:"input_tokens"`
 	CachedInputTokens uint64        `json:"cached_input_tokens"`
 	OutputTokens      uint64        `json:"output_tokens"`
+	WebSearchRequests uint64        `json:"web_search_requests,omitempty"`
 	Turns             int           `json:"turns"`
 	ToolCalls         int           `json:"tool_calls"`
 	Revisions         int           `json:"revisions"`

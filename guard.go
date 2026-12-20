@@ -37,6 +37,9 @@ func (t *BudgetTracker) RecordTurn(u llmclient.TokenUsage) {
 	t.usage.InputTokens += u.InputTokens
 	t.usage.CachedInputTokens += u.CachedTokens
 	t.usage.OutputTokens += u.OutputTokens
+	if u.WebSearchRequests != nil {
+		t.usage.WebSearchRequests += *u.WebSearchRequests
+	}
 	t.usage.Turns++
 }
 

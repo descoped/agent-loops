@@ -22,12 +22,11 @@ type queueProvider struct {
 	resps []llmclient.LlmResponse
 }
 
-func (p *queueProvider) Name() string                                     { return "queue" }
-func (p *queueProvider) Kind() llmclient.ProviderKind                     { return p.kind }
-func (p *queueProvider) AuthMode() llmclient.ProviderAuthMode             { return llmclient.AuthModeUnspecified }
-func (p *queueProvider) Capabilities() llmclient.CapabilitySet            { return p.caps.Clone() }
-func (p *queueProvider) CapabilitiesFor(_ string) llmclient.CapabilitySet { return p.caps.Clone() }
-func (p *queueProvider) MinOutputTokens() uint32                          { return 1 }
+func (p *queueProvider) Name() string                          { return "queue" }
+func (p *queueProvider) Kind() llmclient.ProviderKind          { return p.kind }
+func (p *queueProvider) AuthMode() llmclient.ProviderAuthMode  { return llmclient.AuthModeUnspecified }
+func (p *queueProvider) Capabilities() llmclient.CapabilitySet { return p.caps.Clone() }
+func (p *queueProvider) MinOutputTokens() uint32               { return 1 }
 func (p *queueProvider) Dispatch(_ context.Context, req llmclient.LlmRequest) (*llmclient.LlmResponse, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
