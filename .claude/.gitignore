@@ -1,0 +1,3 @@
+# Local and transient Claude Code state
+settings.local.json
+worktrees/
