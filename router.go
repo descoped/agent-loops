@@ -56,6 +56,10 @@ func NewRouter(cfg RouterConfig, creds map[string]*llmclient.ProviderCredential,
 		opts.UnaryDeadline = cmp.Or(po.UnaryDeadline.Std(), opts.UnaryDeadline)
 		opts.AwaitingResponse = cmp.Or(po.AwaitingResponse.Std(), opts.AwaitingResponse)
 		opts.StreamIdle = cmp.Or(po.StreamIdle.Std(), opts.StreamIdle)
+		if po.RetryPolicy != nil {
+			opts.RetryPolicy = po.RetryPolicy
+		}
+		opts.Limiter = po.Limiter
 		if r.obs != nil {
 			opts.Observer = r.obs
 		}
@@ -115,7 +119,7 @@ func (r *Router) validateStartup() error {
 			if res.Spec.MaxOutput > 0 && role.MaxTokens > 0 && uint64(role.MaxTokens) > res.Spec.MaxOutput {
 				return fmt.Errorf("role %q max_tokens %d exceeds target %q max_output %d", name, role.MaxTokens, target, res.Spec.MaxOutput)
 			}
-			caps := res.Provider.CapabilitiesFor(res.CanonicalModel)
+			caps := res.Provider.Capabilities()
 			if role.RequireToolUse && !caps.Has(llmclient.CapabilityToolUse) {
 				return fmt.Errorf("role %q target %q lacks tool_use capability", name, target)
 			}
@@ -374,17 +378,20 @@ func (o *routerObserver) close() {
 	<-o.done
 }
 
-func (o *routerObserver) OnAttemptEnd(ev llmclient.AttemptEndEvent) {
+func (o *routerObserver) OnAttemptEnd(_ context.Context, ev llmclient.AttemptEndEvent) {
 	o.enqueue(TraceEvent{
-		RunID: o.runID, Kind: TraceLlmAttempt, Timestamp: time.Now().UTC(),
-		Details: map[string]any{"call_id": ev.CallID, "operation": string(ev.Operation), "attempt": ev.Attempt, "http_status": ev.HTTPStatus, "duration_ms": ev.DurationMs, "safe_headers": maps.Clone(ev.SafeHeaders), "retry": ev.Retry},
+		RunID: o.runID, Kind: TraceLlmAttempt, Timestamp: time.Now().UTC(), Model: ev.Model, ProviderKind: ev.ProviderKind,
+		Details: map[string]any{"call_id": ev.CallID, "operation": string(ev.Operation), "provider": ev.Provider, "attempt": ev.Attempt, "http_status": ev.HTTPStatus, "duration_ms": ev.DurationMs, "queued_ms": ev.QueuedMs, "safe_headers": maps.Clone(ev.SafeHeaders), "retry": ev.Retry},
 	})
 }
 
-func (o *routerObserver) OnCallEnd(ev llmclient.CallEndEvent) {
+func (o *routerObserver) OnCallEnd(_ context.Context, ev llmclient.CallEndEvent) {
 	var u *Usage
 	if ev.Usage != nil {
 		u = &Usage{InputTokens: ev.Usage.InputTokens, CachedInputTokens: ev.Usage.CachedTokens, OutputTokens: ev.Usage.OutputTokens}
+		if ev.Usage.WebSearchRequests != nil {
+			u.WebSearchRequests = *ev.Usage.WebSearchRequests
+		}
 	}
 	o.enqueue(TraceEvent{
 		RunID: o.runID, Kind: TraceLlmCall, Timestamp: time.Now().UTC(), Model: ev.Model, ProviderKind: ev.ProviderKind, Usage: u,

@@ -1,2 +1,2 @@
-github.com/descoped/llm-client/go v0.1.1 h1:TryfAZnc+IMYG/fzLuKFgoCJ+iUmAbgac1YY7opxzX8=
-github.com/descoped/llm-client/go v0.1.1/go.mod h1:gaj7xR+LP5yPPfLbZ4nCm8de5zbYV1SkOl3cU4zPD0I=
+github.com/descoped/llm-client/go v0.1.2-0.20261220005658-c93d13ec2903 h1:DmbDD3thAvNRQGkrBdR9CqPuOiO00xwxPerYpNcV78A=
+github.com/descoped/llm-client/go v0.1.2-0.20261220005658-c93d13ec2903/go.mod h1:gaj7xR+LP5yPPfLbZ4nCm8de5zbYV1SkOl3cU4zPD0I=

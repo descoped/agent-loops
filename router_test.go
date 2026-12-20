@@ -44,10 +44,7 @@ func (p *stubProvider) Name() string                          { return p.name }
 func (p *stubProvider) Kind() llmclient.ProviderKind          { return p.kind }
 func (p *stubProvider) AuthMode() llmclient.ProviderAuthMode  { return llmclient.AuthModeUnspecified }
 func (p *stubProvider) Capabilities() llmclient.CapabilitySet { return p.caps.Clone() }
-func (p *stubProvider) CapabilitiesFor(_ string) llmclient.CapabilitySet {
-	return p.caps.Clone()
-}
-func (p *stubProvider) MinOutputTokens() uint32 { return p.minOut }
+func (p *stubProvider) MinOutputTokens() uint32               { return p.minOut }
 func (p *stubProvider) Close() error {
 	p.closed.Store(true)
 	p.closeCount.Add(1)
@@ -920,4 +917,83 @@ func TestRouterStreamingFailoverPreVsPostChunk(t *testing.T) {
 			t.Fatalf("fallback MUST NOT be called after first chunk emitted, got %d hits", fbHits.Load())
 		}
 	})
+}
+
+func TestRouterProfileRetryPolicyLimiterAndAttemptTrace(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"message":"overloaded","type":"server_error"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"ok-1","model":"m1","choices":[{"index":0,"message":{"role":"assistant","content":"recovered"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`))
+	}))
+	defer srv.Close()
+
+	retryParams := llmclient.DefaultRetryParams()
+	retryParams.BackoffBase = 0
+	retryParams.BackoffCeiling = 0
+	resilient, err := llmclient.NewResilientRetry(retryParams, 5*time.Second, llmclient.DefaultRetryBudgetParams())
+	if err != nil {
+		t.Fatalf("NewResilientRetry: %v", err)
+	}
+	lim, err := llmclient.NewAimdLimiter(llmclient.DefaultAimdParams())
+	if err != nil {
+		t.Fatalf("NewAimdLimiter: %v", err)
+	}
+
+	baseURL := srv.URL
+	p, err := llmclient.NewProviderProfile(llmclient.ProviderProfileParams{
+		ID: "compat-p", Kind: llmclient.ProviderKindOpenAICompatible, BaseURL: &baseURL, Serves: []string{"m1"},
+	})
+	if err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	sink := &memTraceSink{}
+	f := false
+	cfg := agentloops.RouterConfig{
+		Profiles: []*llmclient.ProviderProfile{p},
+		ProfileOptions: map[string]agentloops.ProfileClientConfig{
+			"compat-p": {RetryPolicy: resilient, Limiter: lim},
+		},
+		Catalog:                []llmclient.ModelSpec{{ID: "m1", Provider: llmclient.ProviderKindOpenAICompatible.CatalogProvider()}},
+		Roles:                  map[string]agentloops.RoleConfig{"worker": {Target: "m1"}},
+		RequireDistinctChecker: &f,
+	}
+	r, err := agentloops.NewRouter(cfg, nil, sink, "run-resilient")
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+	resp, _, err := r.DispatchRole(context.Background(), "worker", llmclient.LlmRequest{
+		Messages: []llmclient.Message{llmclient.UserMessage("hi")}, MaxTokens: 32,
+	}, 0)
+	if err != nil || resp.Text() != "recovered" {
+		t.Fatalf("expected ResilientRetry to recover 503, got resp=%v err=%v", resp, err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 HTTP attempts (503 then 200), got %d", hits.Load())
+	}
+	var attempts []agentloops.TraceEvent
+	for _, ev := range sink.snapshot() {
+		if ev.Kind == agentloops.TraceLlmAttempt {
+			attempts = append(attempts, ev)
+		}
+	}
+	if len(attempts) != 2 {
+		t.Fatalf("expected 2 llm_attempt trace events, got %d", len(attempts))
+	}
+	for i, ev := range attempts {
+		if ev.Model != "m1" || ev.ProviderKind != llmclient.ProviderKindOpenAICompatible {
+			t.Fatalf("attempt %d missing model/kind: %+v", i, ev)
+		}
+		if ev.Details["provider"] != "compat-p" || ev.Details["queued_ms"] == nil {
+			t.Fatalf("attempt %d missing provider or queued_ms: %+v", i, ev.Details)
+		}
+	}
 }

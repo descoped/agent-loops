@@ -56,9 +56,8 @@ func (p *scriptedProvider) Kind() llmclient.ProviderKind { return p.kind }
 func (p *scriptedProvider) AuthMode() llmclient.ProviderAuthMode {
 	return llmclient.AuthModeUnspecified
 }
-func (p *scriptedProvider) Capabilities() llmclient.CapabilitySet            { return p.caps.Clone() }
-func (p *scriptedProvider) CapabilitiesFor(_ string) llmclient.CapabilitySet { return p.caps.Clone() }
-func (p *scriptedProvider) MinOutputTokens() uint32                          { return 1 }
+func (p *scriptedProvider) Capabilities() llmclient.CapabilitySet { return p.caps.Clone() }
+func (p *scriptedProvider) MinOutputTokens() uint32               { return 1 }
 func (p *scriptedProvider) Dispatch(_ context.Context, req llmclient.LlmRequest) (*llmclient.LlmResponse, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

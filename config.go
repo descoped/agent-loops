@@ -25,9 +25,11 @@ type RouterConfig struct {
 }
 
 type ProfileClientConfig struct {
-	UnaryDeadline    Duration `json:"unary_deadline,omitempty"`
-	AwaitingResponse Duration `json:"awaiting_response,omitempty"`
-	StreamIdle       Duration `json:"stream_idle,omitempty"`
+	UnaryDeadline    Duration              `json:"unary_deadline,omitempty"`
+	AwaitingResponse Duration              `json:"awaiting_response,omitempty"`
+	StreamIdle       Duration              `json:"stream_idle,omitempty"`
+	RetryPolicy      llmclient.RetryPolicy `json:"-"`
+	Limiter          llmclient.Limiter     `json:"-"`
 }
 
 type RoleConfig struct {
@@ -42,7 +44,6 @@ type RoleConfig struct {
 func (c RouterConfig) DistinctCheckerEnabled() bool {
 	return c.RequireDistinctChecker == nil || *c.RequireDistinctChecker
 }
-
 func (c RouterConfig) EffectiveMakerRole() string {
 	return cmp.Or(strings.TrimSpace(c.MakerRole), "maker")
 }

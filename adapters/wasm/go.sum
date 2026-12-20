@@ -1,5 +1,5 @@
-github.com/descoped/llm-client/go v0.1.1 h1:TryfAZnc+IMYG/fzLuKFgoCJ+iUmAbgac1YY7opxzX8=
-github.com/descoped/llm-client/go v0.1.1/go.mod h1:gaj7xR+LP5yPPfLbZ4nCm8de5zbYV1SkOl3cU4zPD0I=
+github.com/descoped/llm-client/go v0.1.2-0.20261220005658-c93d13ec2903 h1:DmbDD3thAvNRQGkrBdR9CqPuOiO00xwxPerYpNcV78A=
+github.com/descoped/llm-client/go v0.1.2-0.20261220005658-c93d13ec2903/go.mod h1:gaj7xR+LP5yPPfLbZ4nCm8de5zbYV1SkOl3cU4zPD0I=
 github.com/tetratelabs/wazero v1.12.0 h1:DuWcpNu/FzgEXgGBDp8J1Spc+CWOvvtvVyjKlaZopYU=
 github.com/tetratelabs/wazero v1.12.0/go.mod h1:LvKtzl2RqO4gyF27BiXU+nKAjcV8f38U+kP/q2vgxh0=
 golang.org/x/sys v0.44.0 h1:ildZl3J4uzeKP07r2F++Op7E9B29JRUy+a27EibtBTQ=
