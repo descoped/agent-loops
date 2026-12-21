@@ -16,17 +16,8 @@ func (e ToolDomainError) Error() string { return e.Msg }
 func DomainError(msg string) error      { return ToolDomainError{Msg: msg} }
 
 // NewTypedTool wraps a typed Go handler with explicit JSON Schema and strict JSON decoding.
-func NewTypedTool[In, Out any](
-	name, description string,
-	inputSchema map[string]any,
-	access Access,
-	fn func(ctx context.Context, in In) (Out, error),
-) Tool {
-	return &typedTool[In, Out]{
-		def:    llmclient.ToolDefinition{Name: name, Description: description, InputSchema: inputSchema},
-		access: access,
-		fn:     fn,
-	}
+func NewTypedTool[In, Out any](name, description string, inputSchema map[string]any, access Access, fn func(ctx context.Context, in In) (Out, error)) Tool {
+	return &typedTool[In, Out]{def: llmclient.ToolDefinition{Name: name, Description: description, InputSchema: inputSchema}, access: access, fn: fn}
 }
 
 type typedTool[In, Out any] struct {

@@ -4,7 +4,7 @@ go 1.26
 
 require (
 	github.com/descoped/agent-loops v0.0.0
-	github.com/descoped/llm-client/go v0.1.2-0.20261220005658-c93d13ec2903
+	github.com/descoped/llm-client/go v0.2.0
 	github.com/tetratelabs/wazero v1.12.0
 )
 

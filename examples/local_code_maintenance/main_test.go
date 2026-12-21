@@ -19,6 +19,7 @@ import (
 )
 
 type scriptedReplaySource struct {
+	llmclient.ChatOnly
 	kind  llmclient.ProviderKind
 	caps  llmclient.CapabilitySet
 	mu    sync.Mutex

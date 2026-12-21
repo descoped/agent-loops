@@ -18,6 +18,7 @@ import (
 )
 
 type stubProvider struct {
+	llmclient.ChatOnly
 	name       string
 	kind       llmclient.ProviderKind
 	caps       llmclient.CapabilitySet

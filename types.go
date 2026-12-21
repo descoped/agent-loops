@@ -147,6 +147,8 @@ func (u Usage) TotalTokens() uint64 { return u.InputTokens + u.OutputTokens }
 type ToolOutput struct {
 	Content string
 	IsError bool
+	Media   []llmclient.MediaBlock
+	Data    map[string]any
 }
 
 type KillStatus struct {
@@ -271,6 +273,7 @@ type TurnTarget struct {
 	Sampling        llmclient.Sampling
 	ToolChoice      llmclient.ToolChoice
 	ResponseFormat  llmclient.ResponseFormat
+	ProviderOptions map[string]any
 	PromptCaching   bool
 	// Stream enables streaming for this turn; setting either RoleConfig.Stream or TurnTarget.Stream enables streaming.
 	Stream bool

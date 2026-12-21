@@ -1,5 +1,5 @@
-github.com/descoped/llm-client/go v0.1.2-0.20261220005658-c93d13ec2903 h1:DmbDD3thAvNRQGkrBdR9CqPuOiO00xwxPerYpNcV78A=
-github.com/descoped/llm-client/go v0.1.2-0.20261220005658-c93d13ec2903/go.mod h1:gaj7xR+LP5yPPfLbZ4nCm8de5zbYV1SkOl3cU4zPD0I=
+github.com/descoped/llm-client/go v0.2.0 h1:ExZqcyMfBGhjG6E4sxbc6lLD1IeBRtCpNwynJsgyuUI=
+github.com/descoped/llm-client/go v0.2.0/go.mod h1:gaj7xR+LP5yPPfLbZ4nCm8de5zbYV1SkOl3cU4zPD0I=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 h1:PlNWJRxu5APSV0pWqfIsZ0qt9OOGHSWfZQ4zvx+WgWs=

@@ -190,7 +190,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		}
 		llmReq := llmclient.LlmRequest{
 			Model: route.CanonicalModel, Messages: allMsgs(), MaxTokens: clamped, Tools: slices.Clone(toolDefs), ProviderTools: slices.Clone(cfg.ProviderTools),
-			ToolChoice: target.ToolChoice, ResponseFormat: target.ResponseFormat, Sampling: target.Sampling, Reasoning: reasoning, PromptCaching: target.PromptCaching,
+			ToolChoice: target.ToolChoice, ResponseFormat: target.ResponseFormat, Sampling: target.Sampling, Reasoning: reasoning, PromptCaching: target.PromptCaching, ProviderOptions: target.ProviderOptions,
 		}
 		emit(TraceEvent{TurnIndex: turn, Kind: TraceTurnStart, Model: route.CanonicalModel, ProviderKind: route.ProviderKind})
 		var chunkCb func(llmclient.StreamingChunk)
@@ -300,7 +300,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				if out.IsError {
 					errs++
 				}
-				results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: truncateToolOutput(out.Content, cfg.Budget.EffectiveMaxToolOutputBytes()), IsError: out.IsError})
+				results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: truncateToolOutput(out.Content, cfg.Budget.EffectiveMaxToolOutputBytes()), IsError: out.IsError, Media: out.Media, Data: out.Data})
 			}
 			msg, mErr := llmclient.ToolResultsMessage(results...)
 			if mErr != nil {
@@ -452,7 +452,7 @@ func hasOpaqueBlocks(msgs []llmclient.Message) bool {
 			case llmclient.ThinkingBlock, llmclient.RedactedThinkingBlock, llmclient.ProviderToolBlock:
 				return true
 			case llmclient.ToolUseBlock:
-				if b.Signature != nil && *b.Signature != "" {
+				if (b.Signature != nil && *b.Signature != "") || (b.Namespace != nil && *b.Namespace != "") || (b.Toolset != nil && *b.Toolset != "") {
 					return true
 				}
 			}
@@ -469,7 +469,7 @@ func stripThinking(msgs []llmclient.Message) []llmclient.Message {
 			switch b := block.(type) {
 			case llmclient.ThinkingBlock, llmclient.RedactedThinkingBlock, llmclient.ProviderToolBlock:
 			case llmclient.ToolUseBlock:
-				b.Signature = nil
+				b.Signature, b.Namespace, b.Toolset = nil, nil, nil
 				blocks = append(blocks, b)
 			default:
 				blocks = append(blocks, block)
