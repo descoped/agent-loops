@@ -44,6 +44,7 @@ func (s stubTool) Execute(_ context.Context, _ json.RawMessage) (agentloops.Tool
 }
 
 type scriptedProvider struct {
+	llmclient.ChatOnly
 	kind  llmclient.ProviderKind
 	caps  llmclient.CapabilitySet
 	mu    sync.Mutex

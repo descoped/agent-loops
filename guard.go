@@ -159,8 +159,7 @@ func CheckKillSwitch(ctx context.Context, ks KillSwitch) (KillStatus, bool) {
 
 // StartGuard applies MaxWallClock (ErrWallClock) and polls KillSwitch (ErrKilled on halt or error).
 func StartGuard(ctx context.Context, b Budget, ks KillSwitch) (context.Context, context.CancelCauseFunc, func()) {
-	guardCtx := ctx
-	var cancelTimeout context.CancelFunc
+	guardCtx, cancelTimeout := ctx, func() {}
 	if b.MaxWallClock > 0 {
 		guardCtx, cancelTimeout = context.WithTimeoutCause(guardCtx, b.MaxWallClock.Std(), ErrWallClock)
 	}
@@ -169,9 +168,7 @@ func StartGuard(ctx context.Context, b Budget, ks KillSwitch) (context.Context, 
 	var wg sync.WaitGroup
 	stopCh := make(chan struct{})
 	if ks != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			ticker := time.NewTicker(b.EffectiveKillSwitchPoll())
 			defer ticker.Stop()
 			for {
@@ -187,7 +184,7 @@ func StartGuard(ctx context.Context, b Budget, ks KillSwitch) (context.Context, 
 					}
 				}
 			}
-		}()
+		})
 	}
 
 	var once sync.Once
@@ -196,9 +193,7 @@ func StartGuard(ctx context.Context, b Budget, ks KillSwitch) (context.Context, 
 			close(stopCh)
 			cancelCause(nil)
 			wg.Wait()
-			if cancelTimeout != nil {
-				cancelTimeout()
-			}
+			cancelTimeout()
 		})
 	}
 	return guardCtx, cancelCause, stop

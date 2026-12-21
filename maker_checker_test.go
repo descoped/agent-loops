@@ -15,6 +15,7 @@ import (
 )
 
 type queueProvider struct {
+	llmclient.ChatOnly
 	kind  llmclient.ProviderKind
 	caps  llmclient.CapabilitySet
 	mu    sync.Mutex
