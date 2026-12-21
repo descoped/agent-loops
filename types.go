@@ -147,8 +147,9 @@ func (u Usage) TotalTokens() uint64 { return u.InputTokens + u.OutputTokens }
 type ToolOutput struct {
 	Content string
 	IsError bool
-	Media   []llmclient.MediaBlock
-	Data    map[string]any
+	// Media holds images/documents returned by the tool; size is bounded by the host tool (not MaxToolOutputBytes).
+	Media []llmclient.MediaBlock
+	Data  map[string]any
 }
 
 type KillStatus struct {
@@ -273,6 +274,7 @@ type TurnTarget struct {
 	Sampling        llmclient.Sampling
 	ToolChoice      llmclient.ToolChoice
 	ResponseFormat  llmclient.ResponseFormat
+	// ProviderOptions forwards vendor-specific top-level fields (trusted host config outside Access/AcceptUntrustedExec; refused on checker turns and cleared on cross-kind turn-0 failover).
 	ProviderOptions map[string]any
 	PromptCaching   bool
 	// Stream enables streaming for this turn; setting either RoleConfig.Stream or TurnTarget.Stream enables streaming.

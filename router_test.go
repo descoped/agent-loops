@@ -998,3 +998,44 @@ func TestRouterProfileRetryPolicyLimiterAndAttemptTrace(t *testing.T) {
 		}
 	}
 }
+
+func TestRouterCrossKindFailoverClearsProviderOptions(t *testing.T) {
+	oai := newStubProvider("oai", llmclient.ProviderKindOpenAI)
+	oai.handler = func(_ context.Context, req llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+		if req.ProviderOptions["service_tier"] != "flex" {
+			t.Errorf("primary expected service_tier=flex, got %+v", req.ProviderOptions)
+		}
+		return nil, llmclient.NewTransientError(503, "busy")
+	}
+	ant := newStubProvider("ant", llmclient.ProviderKindAnthropic)
+	ant.handler = func(_ context.Context, req llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+		if len(req.ProviderOptions) != 0 {
+			t.Errorf("cross-kind fallback must not inherit primary ProviderOptions, got %+v", req.ProviderOptions)
+		}
+		return &llmclient.LlmResponse{
+			Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "ant ok"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+		}, nil
+	}
+	pOai, _ := llmclient.NewProviderProfile(llmclient.ProviderProfileParams{ID: "p-oai", Kind: llmclient.ProviderKindOpenAI, Serves: []string{"gpt-5.4"}})
+	pAnt, _ := llmclient.NewProviderProfile(llmclient.ProviderProfileParams{ID: "p-ant", Kind: llmclient.ProviderKindAnthropic, Serves: []string{"claude-sonnet-4-6"}})
+	f := false
+	r, err := agentloops.NewRouterFromProviders(agentloops.RouterConfig{
+		Profiles:               []*llmclient.ProviderProfile{pOai, pAnt},
+		Catalog:                []llmclient.ModelSpec{{ID: "gpt-5.4", Provider: "openai"}, {ID: "claude-sonnet-4-6", Provider: "anthropic"}},
+		Roles:                  map[string]agentloops.RoleConfig{"worker": {Target: "gpt-5.4", Fallback: []string{"claude-sonnet-4-6"}}},
+		RequireDistinctChecker: &f,
+	}, map[string]llmclient.LlmProvider{"p-oai": oai, "p-ant": ant}, nil, "run-po-fb")
+	if err != nil {
+		t.Fatalf("NewRouterFromProviders: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	resp, kind, err := r.DispatchRole(context.Background(), "worker", llmclient.LlmRequest{
+		Messages:        []llmclient.Message{llmclient.UserMessage("hi")},
+		MaxTokens:       64,
+		ProviderOptions: map[string]any{"service_tier": "flex"},
+	}, 0)
+	if err != nil || kind != llmclient.ProviderKindAnthropic || resp.Text() != "ant ok" {
+		t.Fatalf("expected clean cross-kind failover, got kind=%s resp=%v err=%v", kind, resp, err)
+	}
+}

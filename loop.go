@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -111,6 +112,9 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		if err != nil {
 			return fail(stopOrErr(), err)
 		}
+		if isChecker && len(target.ProviderOptions) > 0 {
+			return fail(StopError, errors.New("checker turns cannot set provider_options"))
+		}
 		if isChecker && cfg.Router != nil && cfg.Router.DistinctCheckerEnabled() && target.ModelOrAlias != cfg.Router.CheckerRole() {
 			return fail(StopError, fmt.Errorf("checker must use router checker role %q, got %q", cfg.Router.CheckerRole(), target.ModelOrAlias))
 		}
@@ -190,7 +194,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		}
 		llmReq := llmclient.LlmRequest{
 			Model: route.CanonicalModel, Messages: allMsgs(), MaxTokens: clamped, Tools: slices.Clone(toolDefs), ProviderTools: slices.Clone(cfg.ProviderTools),
-			ToolChoice: target.ToolChoice, ResponseFormat: target.ResponseFormat, Sampling: target.Sampling, Reasoning: reasoning, PromptCaching: target.PromptCaching, ProviderOptions: target.ProviderOptions,
+			ToolChoice: target.ToolChoice, ResponseFormat: target.ResponseFormat, Sampling: target.Sampling, Reasoning: reasoning, PromptCaching: target.PromptCaching, ProviderOptions: maps.Clone(target.ProviderOptions),
 		}
 		emit(TraceEvent{TurnIndex: turn, Kind: TraceTurnStart, Model: route.CanonicalModel, ProviderKind: route.ProviderKind})
 		var chunkCb func(llmclient.StreamingChunk)
@@ -300,7 +304,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				if out.IsError {
 					errs++
 				}
-				results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: truncateToolOutput(out.Content, cfg.Budget.EffectiveMaxToolOutputBytes()), IsError: out.IsError, Media: out.Media, Data: out.Data})
+				results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: truncateToolOutput(out.Content, cfg.Budget.EffectiveMaxToolOutputBytes()), IsError: out.IsError, Media: slices.Clone(out.Media), Data: maps.Clone(out.Data)})
 			}
 			msg, mErr := llmclient.ToolResultsMessage(results...)
 			if mErr != nil {
@@ -455,6 +459,10 @@ func hasOpaqueBlocks(msgs []llmclient.Message) bool {
 				if (b.Signature != nil && *b.Signature != "") || (b.Namespace != nil && *b.Namespace != "") || (b.Toolset != nil && *b.Toolset != "") {
 					return true
 				}
+			case llmclient.ToolResultBlock:
+				if b.Data != nil {
+					return true
+				}
 			}
 		}
 	}
@@ -470,6 +478,9 @@ func stripThinking(msgs []llmclient.Message) []llmclient.Message {
 			case llmclient.ThinkingBlock, llmclient.RedactedThinkingBlock, llmclient.ProviderToolBlock:
 			case llmclient.ToolUseBlock:
 				b.Signature, b.Namespace, b.Toolset = nil, nil, nil
+				blocks = append(blocks, b)
+			case llmclient.ToolResultBlock:
+				b.Data = nil
 				blocks = append(blocks, b)
 			default:
 				blocks = append(blocks, block)

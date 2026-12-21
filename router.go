@@ -240,9 +240,7 @@ func (r *Router) dispatchRole(ctx context.Context, role string, req llmclient.Ll
 	}
 	if turnIndex > 0 && len(candidates) > 1 {
 		primary := candidates[0]
-		candidates = slices.DeleteFunc(candidates, func(fb ResolvedRoute) bool {
-			return !sameFamily(fb, primary.ProviderKind, primary.ProfileID)
-		})
+		candidates = slices.DeleteFunc(candidates, func(fb ResolvedRoute) bool { return !sameFamily(fb, primary.ProviderKind, primary.ProfileID) })
 	}
 	resp, route, err := r.dispatchCandidates(ctx, candidates, req, turnIndex, stream, onChunk)
 	return resp, route.ProviderKind, err
@@ -259,8 +257,12 @@ func (r *Router) dispatchCandidates(ctx context.Context, candidates []ResolvedRo
 				Details: map[string]any{"from_model": prev.CanonicalModel, "from_profile": prev.ProfileID, "to_model": c.CanonicalModel, "to_profile": c.ProfileID, "error_kind": string(kind)},
 			})
 		}
-		req.Model = c.CanonicalModel
-		resp, emitted, err := dispatchOne(ctx, c.Provider, req, stream, onChunk)
+		candReq := req
+		if i > 0 && !sameFamily(c, candidates[0].ProviderKind, candidates[0].ProfileID) {
+			candReq.ProviderOptions = nil
+		}
+		candReq.Model = c.CanonicalModel
+		resp, emitted, err := dispatchOne(ctx, c.Provider, candReq, stream, onChunk)
 		if err == nil {
 			return resp, c, nil
 		}

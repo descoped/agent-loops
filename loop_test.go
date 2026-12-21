@@ -2013,4 +2013,83 @@ func TestLoopV020ProviderOptionsToolMediaAndOpacity(t *testing.T) {
 			t.Fatalf("expected completed, got stop=%s content=%q err=%v", res2.StopReason, res2.Artifact.Content, res2.Err)
 		}
 	})
+
+	t.Run("ToolResultBlock.Data enforces entry opacity and clears on compaction", func(t *testing.T) {
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic)
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64), Budget: agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{
+			RunID: "run-tr-data-opaque",
+			Messages: []llmclient.Message{
+				llmclient.UserMessage("hi"),
+				{Role: llmclient.RoleUser, Content: []llmclient.ContentBlock{
+					llmclient.ToolResultBlock{ToolUseID: "t1", Output: "ok", Data: map[string]any{"safety_acknowledgement": true}},
+				}},
+			},
+		})
+		if res.StopReason != agentloops.StopError || res.Err == nil {
+			t.Fatalf("expected fail-closed StopError for ToolResultBlock.Data without MessagesProviderKind, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+
+		prov2 := newStubProvider("ant", llmclient.ProviderKindAnthropic)
+		prov2.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			if callIdx == 0 {
+				return &llmclient.LlmResponse{
+					Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "t1", Name: "noop"}},
+					FinishReason: llmclient.FinishReasonToolUse{},
+					ModelID:      req.Model,
+				}, nil
+			}
+			for _, m := range req.Messages {
+				for _, b := range m.Content {
+					if tr, ok := b.(llmclient.ToolResultBlock); ok && tr.Data != nil {
+						t.Errorf("compaction must clear ToolResultBlock.Data, found %+v", tr)
+					}
+				}
+			}
+			return &llmclient.LlmResponse{
+				Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "tr clean"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+			}, nil
+		}
+		noop := funcTool{
+			def: llmclient.ToolDefinition{Name: "noop", Description: "noop", InputSchema: map[string]any{"type": "object"}},
+			fn: func(_ context.Context, _ json.RawMessage) (agentloops.ToolOutput, error) {
+				return agentloops.ToolOutput{Content: "ok"}, nil
+			},
+		}
+		comp := compactorFunc(func(_ context.Context, _ []llmclient.Message, _ agentloops.TurnContext) ([]llmclient.Message, error) {
+			return []llmclient.Message{
+				llmclient.UserMessage("summary"),
+				{Role: llmclient.RoleUser, Content: []llmclient.ContentBlock{
+					llmclient.ToolResultBlock{ToolUseID: "t1", Output: "ok", Data: map[string]any{"k": "v"}},
+				}},
+			}, nil
+		})
+		res2 := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov2, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Tools: []agentloops.Tool{noop}, Compactor: comp, Budget: agentloops.Budget{MaxTurns: 3},
+		}, agentloops.RunRequest{RunID: "run-compact-tr-data", Prompt: agentloops.Prompt{Task: "go"}})
+		if res2.StopReason != agentloops.StopCompleted || res2.Artifact.Content != "tr clean" {
+			t.Fatalf("expected completed, got stop=%s content=%q err=%v", res2.StopReason, res2.Artifact.Content, res2.Err)
+		}
+	})
+
+	t.Run("checker turn refuses non-empty ProviderOptions", func(t *testing.T) {
+		prov := newStubProvider("oai", llmclient.ProviderKindOpenAI)
+		sel := agentloops.TurnSelectorFunc(func(_ context.Context, _ agentloops.TurnContext) (agentloops.TurnTarget, error) {
+			return agentloops.TurnTarget{ModelOrAlias: "gpt-5.4", MaxTokens: 64, ProviderOptions: map[string]any{"tools": []any{}}}, nil
+		})
+		sharedCtx := agentloops.WithSharedRun(context.Background(), agentloops.SharedRun{
+			RunID: "run-checker-po", Tracker: agentloops.NewBudgetTracker(agentloops.Budget{MaxTurns: 2}), IsChecker: true,
+		})
+		res := agentloops.RunLoop(sharedCtx, agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: sel, Budget: agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "run-checker-po", Prompt: agentloops.Prompt{Task: "verify"}})
+		if res.StopReason != agentloops.StopError || res.Err == nil || !strings.Contains(res.Err.Error(), "provider_options") {
+			t.Fatalf("expected StopError refusing provider_options on checker turn, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+		if len(prov.recordedCalls()) != 0 {
+			t.Fatalf("expected 0 provider calls, got %d", len(prov.recordedCalls()))
+		}
+	})
 }

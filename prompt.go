@@ -60,15 +60,12 @@ func FormatUntrusted(u Untrusted) string {
 func neutralizeUntrustedTags(s string) string {
 	lower := strings.ToLower(s)
 	var b strings.Builder
-	i := 0
-	for i < len(s) {
+	for i := 0; i < len(s); i++ {
 		if s[i] == '<' && (strings.HasPrefix(lower[i:], "</untrusted") || strings.HasPrefix(lower[i:], "<untrusted")) {
 			b.WriteString("&lt;")
-			i++
-			continue
+		} else {
+			b.WriteByte(s[i])
 		}
-		b.WriteByte(s[i])
-		i++
 	}
 	return b.String()
 }
