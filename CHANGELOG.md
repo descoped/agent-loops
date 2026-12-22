@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Mechanical budget caps for server-side web searches (`Budget.MaxWebSearchRequests`, checked between authoring turns while preserving the checker reserve and stopping authoring with `StopMaxTokens`) and encoded tool media outputs (`Budget.MaxToolMediaBytes`, `Budget.MaxTotalMediaBytes`, `Budget.MaxMediaBlocksPerTurn`, plus `Usage.MediaBytes`), failing closed with `IsError: true` instead of truncating binary payloads, refusing media when `ToolOutput.IsError` is true or a block/source is unsupported/nil, and recording media counts/bytes on `TraceToolEnd`.
 - Initial Go 1.26+ repository foundation, `justfile`, `golangci-lint` configuration, and GitHub Actions CI and review workflows.
 - Core contracts (`StopReason`, `Access`, `Budget`/`Reserve`, `Prompt` `Trusted`/`Untrusted` framing, strict JSON config decoding, `BudgetTracker`, `StartGuard`, and `NewTypedTool`), plus zero-dependency host packages `lifecycle/` (`ClaimRun`, `ApprovalCheckpoint`/`CheckResume`) and `schedule/` (`LoopData`, `TurnSchedule`).
 - Zero-dependency stores (`store/`: memory, local FS CAS with `O_CREATE|O_EXCL` lockfiles, JSONL fact/trace stores, file kill switch) and read-only `os.Root` workspace tools (`tools/workspace/`).

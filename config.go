@@ -118,7 +118,8 @@ func validateRouterConfig(cfg RouterConfig) error {
 
 // Validate checks that all budget limits and checker reserves are coherent.
 func (b Budget) Validate() error {
-	if b.MaxTurns < 0 || b.MaxToolCalls < 0 || b.MaxToolOutputBytes < 0 || b.MaxRevisions < 0 ||
+	if b.MaxTurns < 0 || b.MaxToolCalls < 0 || b.MaxToolOutputBytes < 0 || b.MaxToolMediaBytes < 0 ||
+		b.MaxTotalMediaBytes < 0 || b.MaxMediaBlocksPerTurn < 0 || b.MaxRevisions < 0 ||
 		b.CheckerReserve.Turns < 0 || b.MaxWallClock < 0 || b.ToolTimeout < 0 || b.KillSwitchPoll < 0 {
 		return errors.New("budget limits must not be negative")
 	}

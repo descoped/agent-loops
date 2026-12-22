@@ -2093,3 +2093,201 @@ func TestLoopV020ProviderOptionsToolMediaAndOpacity(t *testing.T) {
 		}
 	})
 }
+
+func TestLoopWebSearchAndMediaBudgetCaps(t *testing.T) {
+	t.Run("MaxWebSearchRequests stops loop before next turn", func(t *testing.T) {
+		ws := uint64(3)
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			if callIdx > 0 {
+				t.Fatalf("expected loop to stop before turn %d", callIdx)
+			}
+			return &llmclient.LlmResponse{
+				Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "t1", Name: "noop", Input: map[string]any{}}},
+				FinishReason: llmclient.FinishReasonToolUse{},
+				Usage:        llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5, WebSearchRequests: &ws},
+				ModelID:      req.Model,
+			}, nil
+		}
+		noop := funcTool{
+			def: llmclient.ToolDefinition{Name: "noop", Description: "noop", InputSchema: map[string]any{"type": "object"}},
+			fn: func(_ context.Context, _ json.RawMessage) (agentloops.ToolOutput, error) {
+				return agentloops.ToolOutput{Content: "ok"}, nil
+			},
+		}
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Tools: []agentloops.Tool{noop}, Budget: agentloops.Budget{MaxTurns: 5, MaxWebSearchRequests: 3},
+		}, agentloops.RunRequest{RunID: "run-ws-cap", Prompt: agentloops.Prompt{Task: "search"}})
+		if res.StopReason != agentloops.StopMaxTokens || res.Usage.WebSearchRequests != 3 {
+			t.Fatalf("expected StopMaxTokens with WebSearchRequests=3, got stop=%s ws=%d err=%v", res.StopReason, res.Usage.WebSearchRequests, res.Err)
+		}
+	})
+
+	t.Run("media caps fail closed without binary truncation and trace counts", func(t *testing.T) {
+		img := func(n int) llmclient.ImageBlock {
+			return llmclient.ImageBlock{Source: llmclient.Base64Source{MediaType: "image/png", Data: strings.Repeat("A", n)}}
+		}
+		var sawResults []llmclient.ToolResultBlock
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			switch callIdx {
+			case 0:
+				return &llmclient.LlmResponse{
+					Content: []llmclient.ContentBlock{
+						llmclient.ToolUseBlock{ID: "c-ok", Name: "media_tool", Input: map[string]any{"mode": "ok"}},
+						llmclient.ToolUseBlock{ID: "c-err", Name: "media_tool", Input: map[string]any{"mode": "is_error"}},
+						llmclient.ToolUseBlock{ID: "c-tool-cap", Name: "media_tool", Input: map[string]any{"mode": "tool_cap"}},
+						llmclient.ToolUseBlock{ID: "c-block-cap", Name: "media_tool", Input: map[string]any{"mode": "block_cap"}},
+						llmclient.ToolUseBlock{ID: "c-run-cap", Name: "media_tool", Input: map[string]any{"mode": "run_cap"}},
+					},
+					FinishReason: llmclient.FinishReasonToolUse{}, ModelID: req.Model,
+				}, nil
+			case 1:
+				last := req.Messages[len(req.Messages)-1]
+				for _, b := range last.Content {
+					if tr, ok := b.(llmclient.ToolResultBlock); ok {
+						sawResults = append(sawResults, tr)
+					}
+				}
+				return &llmclient.LlmResponse{
+					Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "done"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+				}, nil
+			default:
+				t.Fatalf("unexpected call %d", callIdx)
+				return nil, nil
+			}
+		}
+		mediaTool := funcTool{
+			def: llmclient.ToolDefinition{Name: "media_tool", Description: "media", InputSchema: map[string]any{"type": "object"}},
+			fn: func(_ context.Context, raw json.RawMessage) (agentloops.ToolOutput, error) {
+				var in struct {
+					Mode string `json:"mode"`
+				}
+				_ = json.Unmarshal(raw, &in)
+				switch in.Mode {
+				case "ok":
+					return agentloops.ToolOutput{Content: "img", Media: []llmclient.MediaBlock{img(40)}}, nil
+				case "is_error":
+					return agentloops.ToolOutput{Content: "boom", IsError: true, Media: []llmclient.MediaBlock{img(12)}}, nil
+				case "tool_cap":
+					return agentloops.ToolOutput{Content: "big", Media: []llmclient.MediaBlock{img(60)}, Data: map[string]any{"x": 1}}, nil
+				case "block_cap":
+					return agentloops.ToolOutput{Content: "many", Media: []llmclient.MediaBlock{img(4), img(4)}}, nil
+				case "run_cap":
+					return agentloops.ToolOutput{Content: "overrun", Media: []llmclient.MediaBlock{img(36)}}, nil
+				default:
+					return agentloops.ToolOutput{Content: "noop"}, nil
+				}
+			},
+		}
+		sink := &memTraceSink{}
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Tools: []agentloops.Tool{mediaTool}, TraceSink: sink,
+			Budget: agentloops.Budget{MaxTurns: 3, MaxToolMediaBytes: 50, MaxTotalMediaBytes: 60, MaxMediaBlocksPerTurn: 2},
+		}, agentloops.RunRequest{RunID: "run-media-caps", Prompt: agentloops.Prompt{Task: "inspect"}})
+		if res.StopReason != agentloops.StopCompleted {
+			t.Fatalf("expected StopCompleted, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+		if res.Usage.MediaBytes != 40 {
+			t.Fatalf("expected Usage.MediaBytes=40, got %d", res.Usage.MediaBytes)
+		}
+		if len(sawResults) != 5 {
+			t.Fatalf("expected 5 tool results, got %d", len(sawResults))
+		}
+		// 0: ok accepted
+		if sawResults[0].IsError || len(sawResults[0].Media) != 1 {
+			t.Fatalf("expected c-ok media accepted, got %+v", sawResults[0])
+		}
+		// 1: IsError rejected media pre-flight, kept original error text
+		if !sawResults[1].IsError || len(sawResults[1].Media) != 0 || sawResults[1].Output != "boom" {
+			t.Fatalf("expected c-err media stripped keeping error output, got %+v", sawResults[1])
+		}
+		// 2: per-tool byte limit rejected without truncating binary
+		if !sawResults[2].IsError || len(sawResults[2].Media) != 0 || sawResults[2].Data != nil || !strings.Contains(sawResults[2].Output, "byte limit") {
+			t.Fatalf("expected c-tool-cap error without media/data, got %+v", sawResults[2])
+		}
+		// 3: per-turn block limit (1 accepted + 2 > 2)
+		if !sawResults[3].IsError || len(sawResults[3].Media) != 0 || !strings.Contains(sawResults[3].Output, "block limit") {
+			t.Fatalf("expected c-block-cap error without media, got %+v", sawResults[3])
+		}
+		// 4: cumulative run byte limit (40 + 36 > 60)
+		if !sawResults[4].IsError || len(sawResults[4].Media) != 0 || !strings.Contains(sawResults[4].Output, "run byte limit") {
+			t.Fatalf("expected c-run-cap error without media, got %+v", sawResults[4])
+		}
+		// Verify TraceToolEnd captured accepted and rejected media metadata.
+		var acceptedEnds, rejectedEnds int
+		for _, ev := range sink.events {
+			if ev.Kind == agentloops.TraceToolEnd && ev.Details != nil {
+				if rej, _ := ev.Details["media_rejected"].(bool); rej {
+					rejectedEnds++
+				} else if ev.Details["media_bytes"] == 40 && ev.Details["media_blocks"] == 1 {
+					acceptedEnds++
+				}
+			}
+		}
+		if acceptedEnds != 1 || rejectedEnds != 4 {
+			t.Fatalf("expected 1 accepted and 4 rejected TraceToolEnd media events, got %d / %d", acceptedEnds, rejectedEnds)
+		}
+	})
+
+	t.Run("negative media budget limits rejected by Budget.Validate", func(t *testing.T) {
+		for _, b := range []agentloops.Budget{
+			{MaxToolMediaBytes: -1},
+			{MaxTotalMediaBytes: -1},
+			{MaxMediaBlocksPerTurn: -1},
+		} {
+			if err := b.Validate(); err == nil {
+				t.Fatalf("expected error for negative budget %+v", b)
+			}
+		}
+	})
+
+	t.Run("nil media block or source fails closed", func(t *testing.T) {
+		var saw []llmclient.ToolResultBlock
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			if callIdx == 0 {
+				return &llmclient.LlmResponse{
+					Content: []llmclient.ContentBlock{
+						llmclient.ToolUseBlock{ID: "t-nil-block", Name: "bad_media", Input: map[string]any{"k": "block"}},
+						llmclient.ToolUseBlock{ID: "t-nil-src", Name: "bad_media", Input: map[string]any{"k": "src"}},
+					},
+					FinishReason: llmclient.FinishReasonToolUse{}, ModelID: req.Model,
+				}, nil
+			}
+			for _, b := range req.Messages[len(req.Messages)-1].Content {
+				if tr, ok := b.(llmclient.ToolResultBlock); ok {
+					saw = append(saw, tr)
+				}
+			}
+			return &llmclient.LlmResponse{
+				Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "ok"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+			}, nil
+		}
+		badTool := funcTool{
+			def: llmclient.ToolDefinition{Name: "bad_media", Description: "bad", InputSchema: map[string]any{"type": "object"}},
+			fn: func(_ context.Context, raw json.RawMessage) (agentloops.ToolOutput, error) {
+				var in struct{ K string }
+				_ = json.Unmarshal(raw, &in)
+				if in.K == "block" {
+					return agentloops.ToolOutput{Content: "x", Media: []llmclient.MediaBlock{nil}}, nil
+				}
+				return agentloops.ToolOutput{Content: "x", Media: []llmclient.MediaBlock{llmclient.ImageBlock{Source: nil}}}, nil
+			},
+		}
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Tools: []agentloops.Tool{badTool}, Budget: agentloops.Budget{MaxTurns: 3},
+		}, agentloops.RunRequest{RunID: "run-nil-media", Prompt: agentloops.Prompt{Task: "go"}})
+		if res.StopReason != agentloops.StopCompleted || len(saw) != 2 {
+			t.Fatalf("expected completed with 2 rejected results, got stop=%s saw=%d err=%v", res.StopReason, len(saw), res.Err)
+		}
+		for i, tr := range saw {
+			if !tr.IsError || len(tr.Media) != 0 || !strings.Contains(tr.Output, "unsupported media block") {
+				t.Fatalf("result %d expected fail-closed unsupported media error, got %+v", i, tr)
+			}
+		}
+	})
+}

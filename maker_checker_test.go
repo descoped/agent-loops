@@ -445,3 +445,57 @@ func TestRunVerifiedRefusesCheckerUsingMakerRole(t *testing.T) {
 		t.Fatalf("expected StopError refusing maker role in checker, got stop=%s err=%v", res.StopReason, res.Err)
 	}
 }
+
+func TestRunVerifiedWebSearchCapPreservesCheckerTurn(t *testing.T) {
+	caps := llmclient.NewCapabilitySet(llmclient.CapabilityStructuredOutputs)
+	ws := uint64(3)
+	anth := &queueProvider{
+		kind: llmclient.ProviderKindAnthropic,
+		caps: caps,
+		resps: []llmclient.LlmResponse{
+			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "draft"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
+			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"draft","citations":[]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5, WebSearchRequests: &ws}},
+		},
+	}
+	oai := &queueProvider{
+		kind: llmclient.ProviderKindOpenAI,
+		caps: caps,
+		resps: []llmclient.LlmResponse{
+			{ModelID: "gpt-5.4", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "looks good"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
+			{ModelID: "gpt-5.4", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"passed":true,"summary":"verified","issues":[]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
+		},
+	}
+	router := makeMakerCheckerRouter(t, anth, oai)
+	defer func() { _ = router.Close() }()
+
+	checker, err := verify.NewChecker(verify.CheckerConfig{
+		Router:       router,
+		TurnSelector: agentloops.StaticTurn("checker", 128),
+		Instructions: agentloops.TrustedString("Verify draft."),
+	})
+	if err != nil {
+		t.Fatalf("NewChecker: %v", err)
+	}
+
+	res := agentloops.RunVerified(context.Background(), agentloops.VerifiedConfig{
+		Maker: agentloops.LoopConfig{
+			Name:           "ws-verified",
+			Router:         router,
+			TurnSelector:   agentloops.StaticTurn("maker", 128),
+			ArtifactSchema: digestSchema(),
+			Budget:         agentloops.Budget{MaxTurns: 6, MaxTotalTokens: 10000, MaxWebSearchRequests: 3, CheckerReserve: agentloops.Reserve{Turns: 2, Tokens: 1000}},
+		},
+		Verifiers: []agentloops.Verifier{checker},
+		Facts:     store.NewMemoryFactStore(),
+	}, agentloops.RunRequest{
+		RunID:  "run-ws-checker",
+		Prompt: agentloops.Prompt{Instructions: agentloops.TrustedString("Write."), Task: "Go."},
+	})
+
+	if res.StopReason != agentloops.StopCompleted || res.Usage.WebSearchRequests != 3 {
+		t.Fatalf("expected StopCompleted with checker unaffected by maker web-search cap, got stop=%s ws=%d err=%v", res.StopReason, res.Usage.WebSearchRequests, res.Err)
+	}
+	if len(oai.reqs) != 2 {
+		t.Fatalf("expected checker to run 2 turns, got %d", len(oai.reqs))
+	}
+}

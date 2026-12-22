@@ -59,6 +59,17 @@ func (t *BudgetTracker) RecordRevision() {
 	t.usage.Revisions++
 }
 
+// RecordMedia records accepted media payload bytes if within EffectiveMaxTotalMediaBytes.
+func (t *BudgetTracker) RecordMedia(bytes int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if bytes < 0 || t.usage.MediaBytes+bytes > t.budget.EffectiveMaxTotalMediaBytes() {
+		return false
+	}
+	t.usage.MediaBytes += bytes
+	return true
+}
+
 func (t *BudgetTracker) CheckTurn(isChecker bool) (StopReason, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -69,6 +80,9 @@ func (t *BudgetTracker) CheckTurn(isChecker bool) (StopReason, bool) {
 		return StopMaxTokens, false
 	}
 	if t.budget.MaxOutputTokens > 0 && t.usage.OutputTokens >= t.budget.MaxOutputTokens {
+		return StopMaxTokens, false
+	}
+	if !isChecker && t.budget.MaxWebSearchRequests > 0 && t.usage.WebSearchRequests >= t.budget.MaxWebSearchRequests {
 		return StopMaxTokens, false
 	}
 	return "", true

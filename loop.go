@@ -257,7 +257,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			if len(uses) == 0 {
 				return fail(StopError, errors.New("tool_use finish reason with no tool_use blocks"))
 			}
-			results, errs := make([]llmclient.ToolResultBlock, 0, len(uses)), 0
+			results, errs, turnMediaBlocks := make([]llmclient.ToolResultBlock, 0, len(uses)), 0, 0
 			for _, call := range uses {
 				if r, err, stopped := checkRunLive(gctx, ks, sink, runID, threadID, turn); stopped {
 					return fail(r, err)
@@ -292,8 +292,8 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				out, tErr := tool.Execute(tctx, rawIn)
 				toolTimedOut := tErr != nil && gctx.Err() == nil && errors.Is(tctx.Err(), context.DeadlineExceeded)
 				cancel()
-				emit(TraceEvent{TurnIndex: turn, Kind: TraceToolEnd, ToolName: call.Name})
 				if tErr != nil {
+					emit(TraceEvent{TurnIndex: turn, Kind: TraceToolEnd, ToolName: call.Name})
 					if toolTimedOut {
 						errs++
 						results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: "tool timed out", IsError: true})
@@ -301,10 +301,12 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 					}
 					return fail(stopOrErr(), fmt.Errorf("tool %q: %w", call.Name, tErr))
 				}
+				acceptedMedia, toolDetails := enforceToolMedia(&out, tracker, &turnMediaBlocks)
+				emit(TraceEvent{TurnIndex: turn, Kind: TraceToolEnd, ToolName: call.Name, Details: toolDetails})
 				if out.IsError {
 					errs++
 				}
-				results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: truncateToolOutput(out.Content, cfg.Budget.EffectiveMaxToolOutputBytes()), IsError: out.IsError, Media: slices.Clone(out.Media), Data: maps.Clone(out.Data)})
+				results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: truncateToolOutput(out.Content, cfg.Budget.EffectiveMaxToolOutputBytes()), IsError: out.IsError, Media: acceptedMedia, Data: maps.Clone(out.Data)})
 			}
 			msg, mErr := llmclient.ToolResultsMessage(results...)
 			if mErr != nil {
@@ -496,6 +498,67 @@ func stripThinking(msgs []llmclient.Message) []llmclient.Message {
 		out = append(out, llmclient.Message{Role: m.Role, Content: blocks})
 	}
 	return out
+}
+
+func mediaSourceBytes(src llmclient.MediaSource) (int, bool) {
+	switch s := src.(type) {
+	case llmclient.Base64Source:
+		return len(s.Data), true
+	case llmclient.URLSource:
+		return len(s.URL), true
+	default:
+		return 0, false
+	}
+}
+
+func mediaBlocksBytes(blocks []llmclient.MediaBlock) (int, bool) {
+	total := 0
+	for _, b := range blocks {
+		var src llmclient.MediaSource
+		switch m := b.(type) {
+		case llmclient.ImageBlock:
+			src = m.Source
+		case llmclient.DocumentBlock:
+			src = m.Source
+		default:
+			return 0, false
+		}
+		n, ok := mediaSourceBytes(src)
+		if !ok {
+			return 0, false
+		}
+		total += n
+	}
+	return total, true
+}
+
+func enforceToolMedia(out *ToolOutput, tracker *BudgetTracker, turnBlocks *int) ([]llmclient.MediaBlock, map[string]any) {
+	if len(out.Media) == 0 {
+		return nil, nil
+	}
+	budget := tracker.Budget()
+	mb, ok := mediaBlocksBytes(out.Media)
+	reject := func(msg string) ([]llmclient.MediaBlock, map[string]any) {
+		if msg != "" {
+			out.IsError, out.Content, out.Data = true, msg, nil
+		}
+		return nil, map[string]any{"media_blocks": 0, "media_bytes": 0, "media_rejected": true, "attempted_media_bytes": mb}
+	}
+	switch {
+	case out.IsError:
+		return reject("")
+	case !ok:
+		return reject("tool media output contains unsupported media block")
+	case *turnBlocks+len(out.Media) > budget.EffectiveMaxMediaBlocksPerTurn():
+		return reject("tool media output exceeded per-turn block limit")
+	case mb > budget.EffectiveMaxToolMediaBytes():
+		return reject("tool media output exceeded byte limit")
+	case !tracker.RecordMedia(mb):
+		return reject("tool media output exceeded run byte limit")
+	default:
+		*turnBlocks += len(out.Media)
+		return slices.Clone(out.Media), map[string]any{"media_blocks": len(out.Media), "media_bytes": mb}
+	}
 }
 
 func truncateToolOutput(s string, maxBytes int) string {
