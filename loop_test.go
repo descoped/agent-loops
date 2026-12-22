@@ -2520,6 +2520,16 @@ func TestLoopContainerIDProviderToolAccessAndTypedToolOptions(t *testing.T) {
 			t.Fatalf("expected StopCompleted for ToolSearchTool + write tool, got %s (%v)", res.StopReason, res.Err)
 		}
 
+		// WebSearchTool (UntrustedInput|Egress) + CodeExecutionTool (Exec) requires AcceptUntrustedExec.
+		resTri := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			ProviderTools: []llmclient.ProviderTool{llmclient.WebSearchTool{}, llmclient.CodeExecutionTool{}},
+			Budget:        agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "run-pt-trifecta", Prompt: agentloops.Prompt{Task: "go"}})
+		if resTri.StopReason != agentloops.StopError || resTri.Err == nil || !strings.Contains(resTri.Err.Error(), "AcceptUntrustedExec") {
+			t.Fatalf("expected AcceptUntrustedExec error for WebSearchTool+CodeExecutionTool, got stop=%s err=%v", resTri.StopReason, resTri.Err)
+		}
+
 		// Checker refuses non-RO ProviderTool (WebSearchTool).
 		sharedCtx := agentloops.WithSharedRun(context.Background(), agentloops.SharedRun{
 			RunID: "run-chk-pt", Tracker: agentloops.NewBudgetTracker(agentloops.Budget{MaxTurns: 2}), IsChecker: true,

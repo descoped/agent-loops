@@ -107,4 +107,29 @@ func TestCitationPolicyVerifier(t *testing.T) {
 	if err != nil || res4.Passed || len(res4.Issues) != 1 || res4.Issues[0].Code != "insufficient_citations" {
 		t.Fatalf("expected insufficient_citations, got verdict=%+v err=%v", res4, err)
 	}
+
+	// Fail closed on unresolved fact ID (must NOT count toward MinCitations).
+	res5, err := v.Verify(ctx, agentloops.Artifact{Citations: []string{"no-such-fact"}}, facts)
+	if err != nil || res5.Passed || len(res5.Issues) < 2 {
+		t.Fatalf("expected unknown_citation + insufficient_citations, got verdict=%+v err=%v", res5, err)
+	}
+	// Fail closed when facts is nil and fact IDs are cited.
+	res6, err := v.Verify(ctx, agentloops.Artifact{Citations: []string{"f-ok"}}, nil)
+	if err != nil || res6.Passed || res6.Issues[0].Code != "missing_fact_reader" {
+		t.Fatalf("expected missing_fact_reader, got verdict=%+v err=%v", res6, err)
+	}
+	// Fail closed on non-HTTP schemes (ftp://, javascript:).
+	for _, bad := range []string{"ftp://evil.example/x", "javascript:alert(1)"} {
+		resBad, err := v.Verify(ctx, agentloops.Artifact{Citations: []string{bad}}, facts)
+		if err != nil || resBad.Passed {
+			t.Fatalf("expected %q to fail closed, got verdict=%+v err=%v", bad, resBad, err)
+		}
+	}
+	// Consistent MinCitations counting across direct URL + resolved non-URL fact.
+	_ = facts.Append(ctx, agentloops.Fact{ID: "f-local", Subject: "s", Predicate: "p", Object: "o", Source: "local-file"})
+	v2 := verify.NewCitationPolicyVerifier(verify.CitationPolicy{AllowedDomains: []string{"descoped.io"}, MinCitations: 2, RequireHTTPS: true})
+	resMixed, err := v2.Verify(ctx, agentloops.Artifact{Citations: []string{"https://descoped.io/a", "f-local"}}, facts)
+	if err != nil || !resMixed.Passed {
+		t.Fatalf("expected 1 URL + 1 resolved non-URL fact to satisfy MinCitations=2, got verdict=%+v err=%v", resMixed, err)
+	}
 }

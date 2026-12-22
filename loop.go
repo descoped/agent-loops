@@ -62,7 +62,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		emit(TraceEvent{Kind: TraceRunStart, Message: cfg.Name})
 	}
 	var activeKind llmclient.ProviderKind
-	var activeProfile, activeContainer, coerceTool, lastModel string
+	var activeProfile, activeContainer, containerProfile, coerceTool, lastModel string
 	var toolDefs []llmclient.ToolDefinition
 	var ctxWindow, prevConvTokens uint64
 	var lastFinish llmclient.FinishReason
@@ -204,7 +204,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			reasoning = &re
 		}
 		llmReq := llmclient.LlmRequest{
-			Model: route.CanonicalModel, Messages: allMsgs(), MaxTokens: clamped, Tools: slices.Clone(toolDefs), ProviderTools: providerToolsForTurn(cfg.ProviderTools, activeContainer, route.ProviderKind),
+			Model: route.CanonicalModel, Messages: allMsgs(), MaxTokens: clamped, Tools: slices.Clone(toolDefs), ProviderTools: providerToolsForTurn(cfg.ProviderTools, activeContainer, containerProfile, route.ProviderKind, route.ProfileID),
 			ToolChoice: target.ToolChoice, ResponseFormat: target.ResponseFormat, Sampling: target.Sampling, Reasoning: reasoning, PromptCaching: target.PromptCaching, ProviderOptions: maps.Clone(target.ProviderOptions),
 		}
 		emit(TraceEvent{TurnIndex: turn, Kind: TraceTurnStart, Model: route.CanonicalModel, ProviderKind: route.ProviderKind})
@@ -239,7 +239,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				activeKind, activeProfile = used.ProviderKind, used.ProfileID
 			}
 			if cid := resp.ContainerID(); cid != nil && *cid != "" {
-				activeContainer = *cid
+				activeContainer, containerProfile = *cid, used.ProfileID
 			}
 			ctxWindow = cmp.Or(used.Spec.ContextWindow, ctxWindow)
 			tracker.RecordTurn(resp.Usage)
@@ -606,9 +606,9 @@ func truncateToolOutput(s string, maxBytes int) string {
 	return s[:cut] + truncatedMarker
 }
 
-func providerToolsForTurn(pts []llmclient.ProviderTool, containerID string, kind llmclient.ProviderKind) []llmclient.ProviderTool {
+func providerToolsForTurn(pts []llmclient.ProviderTool, containerID, containerProfile string, kind llmclient.ProviderKind, profileID string) []llmclient.ProviderTool {
 	out := slices.Clone(pts)
-	if containerID == "" || (kind != llmclient.ProviderKindAnthropic && kind != llmclient.ProviderKindOpenAI) {
+	if containerID == "" || profileID != containerProfile || (kind != llmclient.ProviderKindAnthropic && kind != llmclient.ProviderKindOpenAI) {
 		return out
 	}
 	for i, pt := range out {

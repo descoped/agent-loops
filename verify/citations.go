@@ -126,33 +126,80 @@ func (v *CitationPolicyVerifier) Verify(ctx context.Context, artifact agentloops
 		return agentloops.Verdict{}, ctx.Err()
 	}
 	var urls, factIDs []string
+	var issues []agentloops.Issue
+	seenFact := map[string]struct{}{}
 	for _, raw := range artifact.Citations {
 		s := strings.TrimSpace(raw)
 		if s == "" {
+			issues = append(issues, agentloops.Issue{
+				Severity: "error",
+				Code:     "invalid_citation",
+				Message:  "citation must not be blank",
+			})
 			continue
 		}
-		if isHTTPURL(s) {
+		if looksLikeURL(s) {
 			urls = append(urls, s)
-		} else {
+			continue
+		}
+		if _, dup := seenFact[s]; !dup {
+			seenFact[s] = struct{}{}
 			factIDs = append(factIDs, s)
 		}
 	}
-	if facts != nil && len(factIDs) > 0 {
-		found, err := facts.Query(ctx, agentloops.FactQuery{IDs: factIDs})
-		if err != nil {
-			return agentloops.Verdict{}, fmt.Errorf("query cited facts: %w", err)
-		}
-		for _, f := range found {
-			if s := strings.TrimSpace(f.Source); isHTTPURL(s) {
-				urls = append(urls, s)
+	resolvedFacts := 0
+	if len(factIDs) > 0 {
+		if facts == nil {
+			issues = append(issues, agentloops.Issue{
+				Severity: "error",
+				Code:     "missing_fact_reader",
+				Message:  "cannot verify fact citations without a fact reader",
+			})
+		} else {
+			found, err := facts.Query(ctx, agentloops.FactQuery{IDs: factIDs})
+			if err != nil {
+				return agentloops.Verdict{}, fmt.Errorf("query cited facts: %w", err)
+			}
+			byID := make(map[string]agentloops.Fact, len(found))
+			for _, f := range found {
+				byID[f.ID] = f
+			}
+			for _, id := range factIDs {
+				f, ok := byID[id]
+				if !ok {
+					issues = append(issues, agentloops.Issue{
+						Severity:    "error",
+						Code:        "unknown_citation",
+						Message:     fmt.Sprintf("citation %q not found in fact store", id),
+						EvidenceRef: id,
+					})
+					continue
+				}
+				resolvedFacts++
+				if src := strings.TrimSpace(f.Source); looksLikeURL(src) {
+					urls = append(urls, src)
+				}
 			}
 		}
 	}
-	totalCitations := len(urls)
-	if len(factIDs) > 0 && len(urls) == 0 {
-		totalCitations = len(factIDs)
+	// Count only resolved citations (direct URLs + resolved fact records).
+	verdict := verifyURLList(v.policy.Name, urls, len(urls)+resolvedFacts-countFactURLs(urls, artifact.Citations), v.policy)
+	if len(issues) > 0 {
+		verdict.Passed = false
+		verdict.Issues = append(issues, verdict.Issues...)
+		verdict.Summary = fmt.Sprintf("%d citation policy violation(s)", len(verdict.Issues))
 	}
-	return verifyURLList(v.policy.Name, urls, totalCitations, v.policy), nil
+	return verdict, nil
+}
+
+func countFactURLs(allURLs, rawCitations []string) int {
+	direct := 0
+	for _, raw := range rawCitations {
+		if looksLikeURL(strings.TrimSpace(raw)) {
+			direct++
+		}
+	}
+	return max(0, len(allURLs)-direct)
 }
 
 func verifyURLList(name string, urls []string, total int, policy CitationPolicy) agentloops.Verdict {
@@ -166,7 +213,11 @@ func verifyURLList(name string, urls []string, total int, policy CitationPolicy)
 	}
 	for _, raw := range urls {
 		parsed, err := url.Parse(raw)
-		if err != nil || parsed.Hostname() == "" {
+		scheme := ""
+		if parsed != nil {
+			scheme = strings.ToLower(parsed.Scheme)
+		}
+		if err != nil || scheme == "" {
 			issues = append(issues, agentloops.Issue{
 				Severity:    "error",
 				Code:        "invalid_citation_url",
@@ -175,12 +226,29 @@ func verifyURLList(name string, urls []string, total int, policy CitationPolicy)
 			})
 			continue
 		}
-		scheme := strings.ToLower(parsed.Scheme)
 		if policy.RequireHTTPS && scheme != "https" {
 			issues = append(issues, agentloops.Issue{
 				Severity:    "error",
 				Code:        "insecure_citation_scheme",
 				Message:     fmt.Sprintf("citation %q must use https", raw),
+				EvidenceRef: raw,
+			})
+			continue
+		}
+		if scheme != "http" && scheme != "https" {
+			issues = append(issues, agentloops.Issue{
+				Severity:    "error",
+				Code:        "disallowed_citation_scheme",
+				Message:     fmt.Sprintf("citation %q uses unsupported scheme %q", raw, scheme),
+				EvidenceRef: raw,
+			})
+			continue
+		}
+		if parsed.Hostname() == "" {
+			issues = append(issues, agentloops.Issue{
+				Severity:    "error",
+				Code:        "invalid_citation_url",
+				Message:     fmt.Sprintf("citation URL %q missing host", raw),
 				EvidenceRef: raw,
 			})
 			continue
@@ -232,9 +300,20 @@ func matchesAnyDomain(host string, domains []string) bool {
 	return false
 }
 
-func isHTTPURL(s string) bool {
-	lower := strings.ToLower(s)
-	return strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://")
+func looksLikeURL(s string) bool {
+	if strings.Contains(s, "://") {
+		return true
+	}
+	parsed, err := url.Parse(s)
+	if err != nil || parsed.Scheme == "" {
+		return false
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https", "ftp", "file", "javascript", "data", "vbscript", "mailto":
+		return true
+	default:
+		return false
+	}
 }
 
 func derefStr(p *string) string {

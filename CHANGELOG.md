@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Offline/live local code maintenance example (`examples/local_code_maintenance`) demonstrating isolated git worktree edits, `run_command` verification, read-only git Checker inspection, CAS `ApprovalCheckpoint` persistence, RFC 8785 cassette replay, and `--live` streaming mode.
 
 ### Changed
+- `AcceptUntrustedExec` startup lint now computes provider-tool access via `ProviderToolAccess` (so combining e.g. `WebSearchTool` + `CodeExecutionTool` yields `AccessUntrustedInput | AccessEgress | AccessExec` and requires `AcceptUntrustedExec: true`, while read-only `ToolSearchTool` no longer triggers false positives).
 - Recalibrated the root `loc` ceiling in `justfile` and CI from 2,000 to 2,200 non-blank, non-comment SLOC (per approved v0.2 product plan) so `llm-client v0.2.0` media/web-search caps, multi-observer/reusable `Router`, `SpanStarter`, `ContainerID`, and multimodal `Prompt` stay clear and readable without compressing code into one-liners.
 - Moved host-only lifecycle helpers (`ClaimRun`, `ApprovalCheckpoint`, `HashArtifact`, `CheckResume`) into `lifecycle/` and declarative JSON turn scheduling (`LoopData`, `TurnSchedule`, `TurnRule`) into `schedule/`, exporting `Budget.Validate()` and reclaiming ~190 SLOC of root headroom while keeping the root module well under the 2,000-SLOC ceiling.
 

@@ -89,7 +89,7 @@ func ProviderToolAccess(pt llmclient.ProviderTool) Access {
 		return AccessExec
 	case llmclient.MCPTool:
 		return AccessWrite | AccessExec | AccessEgress | AccessUntrustedInput
-	default:
+	default: // nil or any future unknown ProviderTool fails closed
 		return AccessWrite | AccessExec | AccessEgress | AccessUntrustedInput
 	}
 }
