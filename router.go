@@ -91,6 +91,9 @@ func NewRouterFromProviders(cfg RouterConfig, providers map[string]llmclient.Llm
 	if err := validateRouterConfig(cfg); err != nil {
 		return nil, err
 	}
+	if cfg.Observer != nil {
+		return nil, errors.New("NewRouterFromProviders cannot attach RouterConfig.Observer; attach observers when constructing providers")
+	}
 	r := &Router{cfg: cfg, providers: make(map[string]llmclient.LlmProvider, len(cfg.Profiles)), sink: sink, runID: runID}
 	for _, p := range cfg.Profiles {
 		if providers[p.ID()] == nil {
@@ -441,27 +444,41 @@ func (o *routerObserver) close() {
 	}
 }
 
-func safeObserve(fn func()) {
-	defer func() { _ = recover() }()
+func (o *routerObserver) emit(ctx context.Context, ev TraceEvent) {
+	sr, _ := SharedRunFromContext(ctx)
+	ev.RunID, ev.ThreadID = cmp.Or(sr.RunID, o.runID), sr.ThreadID
+	if sr.TraceSink != nil {
+		emitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = sr.TraceSink.Emit(emitCtx, ev)
+		cancel()
+		return
+	}
+	o.enqueue(o.sink, ev)
+}
+
+func (o *routerObserver) callExt(fn func()) {
+	defer func() {
+		if recover() != nil {
+			o.dropped.Add(1)
+		}
+	}()
 	fn()
 }
 
 func (o *routerObserver) OnAttemptEnd(ctx context.Context, ev llmclient.AttemptEndEvent) {
 	if o.ext != nil {
-		safeObserve(func() { o.ext.OnAttemptEnd(ctx, ev) })
+		o.callExt(func() { o.ext.OnAttemptEnd(ctx, ev) })
 	}
-	sink, runID, threadID := resolveTraceTarget(ctx, o.sink, o.runID)
-	o.enqueue(sink, TraceEvent{
-		RunID: runID, ThreadID: threadID, Kind: TraceLlmAttempt, Timestamp: time.Now().UTC(), Model: ev.Model, ProviderKind: ev.ProviderKind,
+	o.emit(ctx, TraceEvent{
+		Kind: TraceLlmAttempt, Timestamp: time.Now().UTC(), Model: ev.Model, ProviderKind: ev.ProviderKind,
 		Details: map[string]any{"call_id": ev.CallID, "operation": string(ev.Operation), "provider": ev.Provider, "attempt": ev.Attempt, "http_status": ev.HTTPStatus, "duration_ms": ev.DurationMs, "queued_ms": ev.QueuedMs, "safe_headers": maps.Clone(ev.SafeHeaders), "retry": ev.Retry},
 	})
 }
 
 func (o *routerObserver) OnCallEnd(ctx context.Context, ev llmclient.CallEndEvent) {
 	if o.ext != nil {
-		safeObserve(func() { o.ext.OnCallEnd(ctx, ev) })
+		o.callExt(func() { o.ext.OnCallEnd(ctx, ev) })
 	}
-	sink, runID, threadID := resolveTraceTarget(ctx, o.sink, o.runID)
 	var u *Usage
 	if ev.Usage != nil {
 		u = &Usage{InputTokens: ev.Usage.InputTokens, CachedInputTokens: ev.Usage.CachedTokens, OutputTokens: ev.Usage.OutputTokens}
@@ -469,8 +486,8 @@ func (o *routerObserver) OnCallEnd(ctx context.Context, ev llmclient.CallEndEven
 			u.WebSearchRequests = *ev.Usage.WebSearchRequests
 		}
 	}
-	o.enqueue(sink, TraceEvent{
-		RunID: runID, ThreadID: threadID, Kind: TraceLlmCall, Timestamp: time.Now().UTC(), Model: ev.Model, ProviderKind: ev.ProviderKind, Usage: u,
+	o.emit(ctx, TraceEvent{
+		Kind: TraceLlmCall, Timestamp: time.Now().UTC(), Model: ev.Model, ProviderKind: ev.ProviderKind, Usage: u,
 		Details: map[string]any{"call_id": ev.CallID, "operation": string(ev.Operation), "provider": ev.Provider, "outcome": string(ev.Outcome), "duration_ms": ev.DurationMs, "attempts": ev.Attempts, "ttft_ms": ev.TTFTMs, "error_kind": string(ev.ErrorKind), "timeout_phase": string(ev.TimeoutPhase)},
 	})
 }

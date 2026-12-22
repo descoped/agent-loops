@@ -204,11 +204,9 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		var resp *llmclient.LlmResponse
 		used := route
 		if cfg.Router != nil {
-			dctx := gctx
-			if !isShared {
-				dctx = WithSharedRun(gctx, SharedRun{RunID: runID, ThreadID: threadID, TraceSink: sink})
-			}
-			resp, used, err = cfg.Router.dispatchCandidates(dctx, candidates, llmReq, turn, target.Stream, chunkCb)
+			dsr := shared
+			dsr.RunID, dsr.ThreadID, dsr.TraceSink = runID, threadID, sink
+			resp, used, err = cfg.Router.dispatchCandidates(WithSharedRun(gctx, dsr), candidates, llmReq, turn, target.Stream, chunkCb)
 		} else {
 			resp, _, err = dispatchOne(gctx, cfg.SingleProvider, llmReq, target.Stream, chunkCb)
 		}

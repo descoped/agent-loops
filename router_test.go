@@ -15,6 +15,7 @@ import (
 	"time"
 
 	agentloops "github.com/descoped/agent-loops"
+	"github.com/descoped/agent-loops/store"
 	llmclient "github.com/descoped/llm-client/go"
 )
 
@@ -1096,23 +1097,25 @@ func TestRouterMultiObserverReusableContextAndThreadID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
 	}
+	defer func() { _ = r.Close() }()
 
-	sink1 := &memTraceSink{}
-	sink2 := &memTraceSink{}
+	// Use store.MemoryTraceSink (rejects Emit after Close) and assert BEFORE r.Close().
+	sink1 := store.NewMemoryTraceSink()
+	sink2 := store.NewMemoryTraceSink()
 	ctx1 := context.WithValue(context.Background(), obsCtxKey{}, "trace-1")
 	ctx2 := context.WithValue(context.Background(), obsCtxKey{}, "trace-2")
 
 	res1 := agentloops.RunLoop(ctx1, agentloops.LoopConfig{
-		Router: r, TurnSelector: agentloops.StaticTurn("worker", 32), TraceSink: sink1, Budget: agentloops.Budget{MaxTurns: 2},
+		Router: r, TurnSelector: agentloops.StaticTurn("worker", 32), TraceSink: sink1, TraceRequired: true, Budget: agentloops.Budget{MaxTurns: 2},
 	}, agentloops.RunRequest{RunID: "run-1", ThreadID: "thr-1", Prompt: agentloops.Prompt{Task: "one"}})
 	res2 := agentloops.RunLoop(ctx2, agentloops.LoopConfig{
-		Router: r, TurnSelector: agentloops.StaticTurn("worker", 32), TraceSink: sink2, Budget: agentloops.Budget{MaxTurns: 2},
+		Router: r, TurnSelector: agentloops.StaticTurn("worker", 32), TraceSink: sink2, TraceRequired: true, Budget: agentloops.Budget{MaxTurns: 2},
 	}, agentloops.RunRequest{RunID: "run-2", ThreadID: "thr-2", Prompt: agentloops.Prompt{Task: "two"}})
-	if err := r.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
 	if res1.StopReason != agentloops.StopCompleted || res2.StopReason != agentloops.StopCompleted {
 		t.Fatalf("unexpected stop reasons: %s (%v), %s (%v)", res1.StopReason, res1.Err, res2.StopReason, res2.Err)
+	}
+	if r.TraceDropped() != 4 {
+		t.Fatalf("expected 4 panic recoveries recorded in TraceDropped, got %d", r.TraceDropped())
 	}
 
 	// External observer received both calls synchronously with caller context despite panicking.
@@ -1124,27 +1127,45 @@ func TestRouterMultiObserverReusableContextAndThreadID(t *testing.T) {
 	}
 	extObs.mu.Unlock()
 
-	// Each per-run TraceSink received ONLY its own llm_attempt & llm_call events with RunID & ThreadID stamped.
-	checkSink := func(name string, s *memTraceSink, wantRun, wantThread string) {
+	// Each closed per-run store.MemoryTraceSink received its own llm_attempt & llm_call
+	// events in order BEFORE TraceRunEnd (without closing the shared Router).
+	checkSink := func(name string, s *store.MemoryTraceSink, wantRun, wantThread string) {
 		t.Helper()
-		var gotAttempt, gotCall bool
-		for _, ev := range s.snapshot() {
+		var gotAttempt, gotCall, sawRunEnd bool
+		for _, ev := range s.Events() {
 			if ev.RunID != wantRun || ev.ThreadID != wantThread {
 				t.Fatalf("%s event %s has run=%q thread=%q, want %q/%q", name, ev.Kind, ev.RunID, ev.ThreadID, wantRun, wantThread)
 			}
-			if ev.Kind == agentloops.TraceLlmAttempt {
+			switch ev.Kind {
+			case agentloops.TraceLlmAttempt:
+				if sawRunEnd {
+					t.Fatalf("%s received llm_attempt after run_end", name)
+				}
 				gotAttempt = true
-			}
-			if ev.Kind == agentloops.TraceLlmCall {
+			case agentloops.TraceLlmCall:
+				if sawRunEnd {
+					t.Fatalf("%s received llm_call after run_end", name)
+				}
 				gotCall = true
+			case agentloops.TraceRunEnd:
+				sawRunEnd = true
+			case agentloops.TraceRunStart, agentloops.TraceTurnStart, agentloops.TraceTurnEnd,
+				agentloops.TraceToolStart, agentloops.TraceToolEnd, agentloops.TraceVerifyStart,
+				agentloops.TraceVerifyEnd, agentloops.TraceRouteFallback, agentloops.TraceCompaction,
+				agentloops.TraceKillSwitch, agentloops.TraceStateSaved:
 			}
 		}
-		if !gotAttempt || !gotCall {
-			t.Fatalf("%s missing llm observer events: attempt=%v call=%v", name, gotAttempt, gotCall)
+		if !gotAttempt || !gotCall || !sawRunEnd {
+			t.Fatalf("%s missing events: attempt=%v call=%v runEnd=%v", name, gotAttempt, gotCall, sawRunEnd)
 		}
 	}
 	checkSink("sink1", sink1, "run-1", "thr-1")
 	checkSink("sink2", sink2, "run-2", "thr-2")
+
+	// NewRouterFromProviders fails closed when RouterConfig.Observer is set.
+	if _, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{"local": newStubProvider("local", llmclient.ProviderKindOpenAICompatible)}, nil, "r"); err == nil {
+		t.Fatal("expected NewRouterFromProviders to refuse non-nil RouterConfig.Observer")
+	}
 }
 
 func TestRouterQuotaSkipsSameProfileAndEnrichesFallbackTrace(t *testing.T) {
