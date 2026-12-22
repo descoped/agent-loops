@@ -10,12 +10,10 @@ func TestExtractContentMapsMCPImageBlocks(t *testing.T) {
 	text, media := extractContent([]contentBlock{
 		{Type: "text", Text: "captured screenshot"},
 		{Type: "image", Data: "iVBORw0KGgo=", MIMEType: "image/png"},
+		{Type: "image", Data: "<svg/>", MIMEType: "image/svg+xml"},
 	})
-	if text != "captured screenshot" {
-		t.Fatalf("unexpected text: %q", text)
-	}
-	if len(media) != 1 {
-		t.Fatalf("expected 1 image media block, got %d", len(media))
+	if text == "" || len(media) != 1 {
+		t.Fatalf("expected only allowlisted PNG mapped to media (SVG falls through to text), got text=%q media=%d", text, len(media))
 	}
 	ib, ok := media[0].(llmclient.ImageBlock)
 	if !ok {

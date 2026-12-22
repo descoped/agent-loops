@@ -774,14 +774,23 @@ func decodeToolArgs(name string, input json.RawMessage) (map[string]any, string)
 	return args, ""
 }
 
+func isAllowedMCPImageMIME(mime string) bool {
+	switch strings.ToLower(strings.TrimSpace(mime)) {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+		return true
+	default:
+		return false
+	}
+}
+
 func extractContent(blocks []contentBlock) (string, []llmclient.MediaBlock) {
 	parts := make([]string, 0, len(blocks))
 	var media []llmclient.MediaBlock
 	for _, b := range blocks {
-		if b.Type == "image" && b.Data != "" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(b.MIMEType)), "image/") {
+		if b.Type == "image" && b.Data != "" && isAllowedMCPImageMIME(b.MIMEType) {
 			media = append(media, llmclient.ImageBlock{
 				Source: llmclient.Base64Source{
-					MediaType: strings.TrimSpace(b.MIMEType),
+					MediaType: strings.ToLower(strings.TrimSpace(b.MIMEType)),
 					Data:      b.Data,
 				},
 			})

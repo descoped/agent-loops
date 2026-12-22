@@ -9,6 +9,7 @@ import (
 	agentloops "github.com/descoped/agent-loops"
 	"github.com/descoped/agent-loops/lifecycle"
 	"github.com/descoped/agent-loops/store"
+	llmclient "github.com/descoped/llm-client/go"
 )
 
 func TestClaimRunAndCheckpoint(t *testing.T) {
@@ -56,5 +57,20 @@ func TestClaimRunAndCheckpoint(t *testing.T) {
 	cpNoExp.ExpiresAt = time.Time{}
 	if err := lifecycle.CheckResume(now, cpNoExp, "v1", h); err == nil {
 		t.Fatal("expected error when checkpoint has zero ExpiresAt")
+	}
+
+	// Swapped Artifact.Media changes HashArtifact and fails CheckResume.
+	artImg1 := art
+	artImg1.Media = []llmclient.MediaBlock{llmclient.ImageBlock{Source: llmclient.Base64Source{MediaType: "image/png", Data: "AAAA"}}}
+	artImg2 := art
+	artImg2.Media = []llmclient.MediaBlock{llmclient.ImageBlock{Source: llmclient.Base64Source{MediaType: "image/png", Data: "BBBB"}}}
+	h1, h2 := lifecycle.HashArtifact(artImg1), lifecycle.HashArtifact(artImg2)
+	if h1 == h || h1 == h2 {
+		t.Fatalf("HashArtifact must cover Artifact.Media: text=%s img1=%s img2=%s", h, h1, h2)
+	}
+	cpMedia := cp
+	cpMedia.ArtifactHash = h1
+	if err := lifecycle.CheckResume(now.Add(10*time.Minute), cpMedia, "v1", h2); !errors.Is(err, lifecycle.ErrArtifactMismatch) {
+		t.Fatalf("expected ErrArtifactMismatch for swapped media, got %v", err)
 	}
 }

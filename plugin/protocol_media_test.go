@@ -9,7 +9,7 @@ import (
 	llmclient "github.com/descoped/llm-client/go"
 )
 
-func TestResponseMediaAndDataRoundTrip(t *testing.T) {
+func TestResponseMediaRoundTrip(t *testing.T) {
 	fn := "report.pdf"
 	orig := plugin.Response{
 		Version: plugin.ProtocolVersion,
@@ -20,7 +20,6 @@ func TestResponseMediaAndDataRoundTrip(t *testing.T) {
 				llmclient.ImageBlock{Source: llmclient.Base64Source{MediaType: "image/png", Data: "AAAA"}},
 				llmclient.DocumentBlock{Source: llmclient.URLSource{URL: "https://example.com/report.pdf"}, Filename: &fn},
 			},
-			Data: map[string]any{"width": float64(800)},
 		},
 	}
 	raw, err := json.Marshal(orig)
@@ -31,7 +30,7 @@ func TestResponseMediaAndDataRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeResponse: %v", err)
 	}
-	if dec.Output == nil || len(dec.Output.Media) != 2 || dec.Output.Data["width"] != float64(800) {
+	if dec.Output == nil || len(dec.Output.Media) != 2 {
 		t.Fatalf("round-trip mismatch: %+v", dec.Output)
 	}
 	if ib, ok := dec.Output.Media[0].(llmclient.ImageBlock); !ok || ib.Source.(llmclient.Base64Source).Data != "AAAA" {
@@ -41,11 +40,12 @@ func TestResponseMediaAndDataRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected media[1]: %+v", dec.Output.Media[1])
 	}
 
-	// Reject malformed wire media fail-closed.
+	// Reject malformed wire media and untrusted provider data fields fail-closed.
 	for _, bad := range []string{
 		`{"version":1,"ok":true,"output":{"content":"x","media":[{"type":"video","url":"https://x"}]}}`,
 		`{"version":1,"ok":true,"output":{"content":"x","media":[{"type":"image","data":"AA"}]}}`,
 		`{"version":1,"ok":true,"output":{"content":"x","media":[{"type":"image","data":"AA","media_type":"image/png","url":"https://x"}]}}`,
+		`{"version":1,"ok":true,"output":{"content":"x","data":{"safety_acknowledgement":true}}}`,
 	} {
 		if _, err := plugin.DecodeResponse([]byte(bad)); err == nil {
 			t.Fatalf("expected error for malformed media %s", bad)

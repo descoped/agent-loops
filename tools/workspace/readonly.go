@@ -212,6 +212,9 @@ func (t *readMediaTool) Execute(ctx context.Context, raw json.RawMessage) (agent
 	defer func() { _ = f.Close() }()
 	finfo, err := f.Stat()
 	if err != nil {
+		if errors.Is(err, os.ErrClosed) {
+			return agentloops.ToolOutput{}, err
+		}
 		return agentloops.ToolOutput{Content: fmt.Sprintf("cannot stat %q: %v", cleanPath, err), IsError: true}, nil
 	}
 	if !finfo.Mode().IsRegular() {

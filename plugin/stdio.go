@@ -67,6 +67,8 @@ func WithTimeout(d time.Duration) StdioOption {
 }
 
 // WithMaxOutputBytes sets the maximum stdout and stderr bytes read per invocation.
+// Plugins returning base64-encoded media blocks should raise this cap alongside
+// Budget.MaxToolMediaBytes (base64 expands raw binary payloads by ~4/3).
 func WithMaxOutputBytes(n int) StdioOption {
 	return func(c *stdioConfig) {
 		c.maxOutputBytes = n

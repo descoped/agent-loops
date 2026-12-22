@@ -2570,11 +2570,14 @@ func TestLoopMultimodalPromptAndCaps(t *testing.T) {
 		if res.StopReason != agentloops.StopCompleted || res.Usage.MediaBytes != 32 {
 			t.Fatalf("expected StopCompleted with MediaBytes=32, got stop=%s bytes=%d err=%v", res.StopReason, res.Usage.MediaBytes, res.Err)
 		}
-		if len(sawBlocks) != 2 {
-			t.Fatalf("expected text + image block in user turn, got %d blocks", len(sawBlocks))
+		if len(sawBlocks) != 3 {
+			t.Fatalf("expected task + framed untrusted text + image block in order, got %d blocks", len(sawBlocks))
 		}
-		if _, ok := sawBlocks[1].(llmclient.ImageBlock); !ok {
-			t.Fatalf("expected ImageBlock at index 1, got %T", sawBlocks[1])
+		if tb, ok := sawBlocks[1].(llmclient.TextBlock); !ok || !strings.Contains(tb.Text, "media_sha256=") {
+			t.Fatalf("expected framed Untrusted block with media_sha256 at index 1, got %+v", sawBlocks[1])
+		}
+		if _, ok := sawBlocks[2].(llmclient.ImageBlock); !ok {
+			t.Fatalf("expected ImageBlock immediately after its Untrusted frame at index 2, got %T", sawBlocks[2])
 		}
 	})
 

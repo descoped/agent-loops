@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 
 	agentloops "github.com/descoped/agent-loops"
 	llmclient "github.com/descoped/llm-client/go"
@@ -75,7 +74,6 @@ type wireToolOutput struct {
 	Content string           `json:"content"`
 	IsError bool             `json:"is_error,omitempty"`
 	Media   []wireMediaBlock `json:"media,omitempty"`
-	Data    map[string]any   `json:"data,omitempty"`
 }
 
 type wireResponse struct {
@@ -135,7 +133,6 @@ func (w wireResponse) toResponse() (Response, error) {
 			Content: w.Output.Content,
 			IsError: w.Output.IsError,
 			Media:   media,
-			Data:    maps.Clone(w.Output.Data),
 		}
 	}
 	return r, nil
@@ -178,7 +175,6 @@ func (r Response) MarshalJSON() ([]byte, error) {
 			Content: r.Output.Content,
 			IsError: r.Output.IsError,
 			Media:   wMedia,
-			Data:    maps.Clone(r.Output.Data),
 		}
 	}
 	return json.Marshal(w)

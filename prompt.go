@@ -48,16 +48,44 @@ type Untrusted struct {
 	Media []llmclient.MediaBlock
 }
 
-// FormatUntrusted frames u deterministically with the SHA-256 hex digest of its original content,
-// neutralizing any embedded <untrusted or </untrusted tags so content cannot break out of the frame.
+// FormatUntrusted frames u deterministically with the SHA-256 hex digest of its original content
+// (and media_sha256 digests when u.Media is present), neutralizing any embedded <untrusted or
+// </untrusted tags so content cannot break out of the frame.
 func FormatUntrusted(u Untrusted) string {
 	sum := sha256.Sum256([]byte(u.Content))
 	src := strings.NewReplacer(`"`, `&quot;`, "\n", " ", "\r", " ").Replace(strings.TrimSpace(u.Source))
 	if src == "" {
 		src = "unknown"
 	}
-	return fmt.Sprintf("<untrusted source=%q sha256=%q>\n%s\n</untrusted>",
-		src, hex.EncodeToString(sum[:]), neutralizeUntrustedTags(u.Content))
+	mediaAttr := ""
+	if len(u.Media) > 0 {
+		digests := make([]string, len(u.Media))
+		for i, m := range u.Media {
+			digests[i] = mediaBlockSHA256(m)
+		}
+		mediaAttr = fmt.Sprintf(" media_sha256=%q", strings.Join(digests, ","))
+	}
+	return fmt.Sprintf("<untrusted source=%q sha256=%q%s>\n%s\n</untrusted>",
+		src, hex.EncodeToString(sum[:]), mediaAttr, neutralizeUntrustedTags(u.Content))
+}
+
+func mediaBlockSHA256(m llmclient.MediaBlock) string {
+	var src llmclient.MediaSource
+	switch b := m.(type) {
+	case llmclient.ImageBlock:
+		src = b.Source
+	case llmclient.DocumentBlock:
+		src = b.Source
+	}
+	var payload string
+	switch s := src.(type) {
+	case llmclient.Base64Source:
+		payload = s.MediaType + ":" + s.Data
+	case llmclient.URLSource:
+		payload = s.URL
+	}
+	sum := sha256.Sum256([]byte(payload))
+	return hex.EncodeToString(sum[:])
 }
 
 func neutralizeUntrustedTags(s string) string {
@@ -80,37 +108,43 @@ type Prompt struct {
 }
 
 func (p Prompt) BuildMessages() ([]llmclient.Message, error) {
-	var userParts []string
-	var media []llmclient.MediaBlock
-	if task := strings.TrimSpace(p.Task); task != "" {
-		userParts = append(userParts, task)
-	}
+	hasMedia := false
 	for _, u := range p.Context {
-		userParts = append(userParts, FormatUntrusted(u))
 		if len(u.Media) > 0 {
 			if _, ok := mediaBlocksBytes(u.Media); !ok {
 				return nil, errors.New("untrusted media contains unsupported or nil block")
 			}
-			media = append(media, u.Media...)
+			hasMedia = true
 		}
 	}
-	if len(userParts) == 0 && len(media) == 0 {
+	task := strings.TrimSpace(p.Task)
+	if task == "" && len(p.Context) == 0 {
 		return nil, errors.New("prompt must include a task or untrusted context")
 	}
 	msgs := make([]llmclient.Message, 0, 2)
 	if !p.Instructions.IsEmpty() {
 		msgs = append(msgs, llmclient.SystemMessage(p.Instructions.text))
 	}
-	if len(media) == 0 {
+	if !hasMedia {
+		userParts := make([]string, 0, 1+len(p.Context))
+		if task != "" {
+			userParts = append(userParts, task)
+		}
+		for _, u := range p.Context {
+			userParts = append(userParts, FormatUntrusted(u))
+		}
 		msgs = append(msgs, llmclient.UserMessage(strings.Join(userParts, "\n\n")))
 		return msgs, nil
 	}
-	blocks := make([]llmclient.ContentBlock, 0, 1+len(media))
-	if len(userParts) > 0 {
-		blocks = append(blocks, llmclient.TextBlock{Text: strings.Join(userParts, "\n\n")})
+	blocks := make([]llmclient.ContentBlock, 0, 1+len(p.Context)*2)
+	if task != "" {
+		blocks = append(blocks, llmclient.TextBlock{Text: task})
 	}
-	for _, m := range media {
-		blocks = append(blocks, m)
+	for _, u := range p.Context {
+		blocks = append(blocks, llmclient.TextBlock{Text: FormatUntrusted(u)})
+		for _, m := range u.Media {
+			blocks = append(blocks, m)
+		}
 	}
 	msgs = append(msgs, llmclient.Message{Role: llmclient.RoleUser, Content: blocks})
 	return msgs, nil
