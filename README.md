@@ -14,7 +14,7 @@ Cloud-agnostic, local-first, serverless agent loop orchestrator in Go, built dir
 - `github.com/descoped/agent-loops/lifecycle` — host-side idempotent run claiming (`ClaimRun`) and human-approval checkpoints (`ApprovalCheckpoint`, `HashArtifact`, `CheckResume`) built on `StateStore` and `Artifact`.
 - `github.com/descoped/agent-loops/schedule` — declarative JSON `TurnSchedule` / `LoopData` (`ParseLoopData`, `DecodeLoopData`) implementing `TurnSelector`.
 - `github.com/descoped/agent-loops/store` — zero-dep in-memory stores, local filesystem CAS `StateStore` (`O_CREATE|O_EXCL` lockfile + atomic rename), append-only JSONL `FactStore` & `TraceSink`, and `FileKillSwitch`.
-- `github.com/descoped/agent-loops/verify` — mechanical-first `Chain`, deterministic 0-token `FactVerifier`, and read-only-enforced LLM `Checker`.
+- `github.com/descoped/agent-loops/verify` — mechanical-first `Chain`, deterministic 0-token `FactVerifier` and `CitationPolicyVerifier` (`ExtractCitations` with Unicode code-point slicing), and read-only-enforced LLM `Checker`.
 - `github.com/descoped/agent-loops/tools/workspace` — `os.Root`-confined read-only (`read_file`, `list_files`, `search_text`) and read-write (`write_file`, `edit_file`, plus opt-in allowlisted `run_command` with scrubbed environment and process-group reaping) workspace tools.
 - `github.com/descoped/agent-loops/tools/git` — host-managed git worktree lifecycle helpers (`CreateWorktree`, `RemoveWorktree`) and read-only git inspection tools (`git_status`, `git_diff`, `git_log`).
 - `github.com/descoped/agent-loops/tools/http` — SSRF-guarded, DNS-pinned, redirect-free outbound HTTP tool (`http_fetch`) with strict host allowlisting, secret-safe headers, and bounded response capture.

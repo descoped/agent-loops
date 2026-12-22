@@ -75,6 +75,25 @@ const (
 
 func (a Access) IsReadOnly() bool { return a&(AccessWrite|AccessExec|AccessEgress) == 0 }
 
+// ProviderToolAccess returns the conservative Access bitmask for a provider-executed tool.
+// Unknown or nil provider tools fail closed with all access flags set.
+func ProviderToolAccess(pt llmclient.ProviderTool) Access {
+	switch pt.(type) {
+	case llmclient.ToolSearchTool:
+		return 0
+	case llmclient.FileSearchTool:
+		return AccessUntrustedInput
+	case llmclient.WebSearchTool, llmclient.WebFetchTool:
+		return AccessEgress | AccessUntrustedInput
+	case llmclient.CodeExecutionTool:
+		return AccessExec
+	case llmclient.MCPTool:
+		return AccessWrite | AccessExec | AccessEgress | AccessUntrustedInput
+	default:
+		return AccessWrite | AccessExec | AccessEgress | AccessUntrustedInput
+	}
+}
+
 // Duration wraps time.Duration for human-readable non-negative JSON strings ("30s", "2m").
 type Duration time.Duration
 
@@ -318,6 +337,7 @@ type RunResult struct {
 	Messages     []llmclient.Message
 	ProviderKind llmclient.ProviderKind
 	ProfileID    string
+	ContainerID  string
 	Usage        Usage
 	TraceDropped uint64
 	Unverified   bool
