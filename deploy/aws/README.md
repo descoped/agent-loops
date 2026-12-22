@@ -1,0 +1,99 @@
+# AWS Serverless Deployment Guide (`agent-loops`)
+
+Reference blueprints for running `agent-loops` at **$0 idle cost** on AWS Lambda (`provided.al2023`, `arm64`) and AWS ECS Fargate Spot, showing how production hosts wire `adapters/s3` and `adapters/otel`.
+
+> Note: By default `Dockerfile.fargate` and `Dockerfile.lambda` build `./examples/aws_worker`, which uses in-memory stores and an offline demo provider so container quick-starts run with zero credentials. Override `TARGET_PKG` with your own worker binary wired to `adapters/s3` and `adapters/otel` for production.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `Dockerfile.fargate` | Static `CGO_ENABLED=0` `distroless/static-debian12:nonroot` image for ECS Fargate Spot. |
+| `Dockerfile.lambda` | Static `CGO_ENABLED=0` `provided.al2023` image using `runtime/awslambda` (works locally with Lambda RIE and on AWS Lambda). |
+| `iam-agent-policy.json` | Least-privilege IAM policy for the ECS Task Role / Lambda Execution Role (read-only immutable `control/KILLSWITCH`). |
+| `iam-operator-killswitch-policy.json` | Separate operator IAM policy to activate or clear `control/KILLSWITCH`. |
+
+---
+
+## 1. Local Verification First ($0, No AWS Account Needed)
+
+### Local ECS Fargate Container
+
+```bash
+docker build -f deploy/aws/Dockerfile.fargate -t agent-loops-fargate-local .
+docker run --rm agent-loops-fargate-local
+echo "Exit code: $?" # 0 on StopCompleted, 6 on SIGTERM (StopInterrupted)
+```
+
+### Local AWS Lambda (`provided.al2023` + Lambda RIE)
+
+```bash
+docker build -f deploy/aws/Dockerfile.lambda -t agent-loops-lambda-local .
+docker run --rm -p 9000:8080 agent-loops-lambda-local
+```
+
+In a second terminal:
+
+```bash
+# First invocation completes and claims run_key
+curl -sS -XPOST "http://localhost:9000/2015-03-31/functions/function/invocations" \
+  -d '{"run_key":"local-1","task":"Summarize repository status"}'
+
+# Duplicate invocation with the same run_key short-circuits with 0 LLM tokens
+# (within one warm sandbox in the default in-memory example; cross-container
+# deduplication uses adapters/s3.StateStore in production).
+curl -sS -XPOST "http://localhost:9000/2015-03-31/functions/function/invocations" \
+  -d '{"run_key":"local-1","task":"Summarize repository status"}'
+```
+
+### Local S3-Compatible Emulator (MinIO / RustFS / LocalStack)
+
+```bash
+cd adapters/s3
+AGENT_LOOPS_S3_TEST_BUCKET=agent-loops-local \
+AGENT_LOOPS_S3_TEST_ENDPOINT=http://127.0.0.1:9000 \
+AGENT_LOOPS_S3_TEST_PATH_STYLE=true \
+AWS_ACCESS_KEY_ID=minioadmin \
+AWS_SECRET_ACCESS_KEY=minioadmin \
+AWS_REGION=us-east-1 \
+GOWORK=off go test -tags=integration -v -race ./...
+```
+
+---
+
+## 2. Live AWS S3 & IAM Verification
+
+1. Create a private S3 bucket (Block All Public Access enabled, SSE-S3/KMS, lifecycle rule expiring `<prefix>/traces/*` after 30–90 days).
+2. Run the live integration suite against the scratch bucket:
+
+```bash
+cd adapters/s3
+AGENT_LOOPS_S3_TEST_BUCKET=your-scratch-bucket \
+AGENT_LOOPS_S3_TEST_PREFIX=it-smoke \
+AWS_REGION=eu-west-1 \
+GOWORK=off go test -tags=integration -v -race ./...
+```
+
+3. To verify a least-privilege Agent role built from `iam-agent-policy.json` (which must NOT be able to write `control/KILLSWITCH`), run with `AGENT_LOOPS_S3_TEST_SKIP_KILLSWITCH_WRITE=true` and `AGENT_LOOPS_S3_TEST_EXACT_PREFIX=true` (matching `YOUR_PREFIX` in the IAM policy, or grant `it-smoke/*` in the scratch policy). Because the Agent role intentionally lacks `s3:DeleteObject`, clean up scratch objects afterward with a privileged principal or a bucket lifecycle rule. This check explicitly verifies against real AWS S3 that:
+   - absent `control/KILLSWITCH` returns `Halted=false` (`404 NoSuchKey`, not `403 AccessDenied` — confirm on your AWS account before production rollout), and
+   - `PutObject` on `control/KILLSWITCH` fails specifically with AWS error code `AccessDenied`.
+
+---
+
+## 3. Production Wiring Checklist
+
+- **S3 client CAS setting:** Construct `*s3.Client` with `o.RetryMaxAttempts = 1` when pairing `adapters/s3.StateStore` with `lifecycle.ClaimRun` so a lost HTTP response on a succeeded conditional write is not retried into a false `412` conflict.
+- **ECS Fargate Spot ($0 idle, zero NAT Gateway):**
+  - Run tasks on demand via EventBridge Scheduler in a public subnet with `assignPublicIp=ENABLED` (avoids ~$32/mo NAT Gateway idle cost) and a restricted outbound-only security group.
+  - Wire `awslambda.WithSignalInterrupt(context.Background())` so Fargate's `SIGTERM` (up to 120 s Spot warning) stops cleanly with `StopInterrupted` (exit code `6`) and flushes `TraceSink` + OTel exporters via `context.WithoutCancel(ctx)`.
+- **AWS Lambda (`provided.al2023`, `arm64`, up to 15 min):**
+  - Build a zip package directly with `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bootstrap . && zip function.zip bootstrap`, or deploy `Dockerfile.lambda`.
+  - Initialize a single process-wide `Router` (`NewRouter(cfg, creds, nil, "")`) once on cold start so warm invocations share `*llmclient.AimdLimiter` and HTTP connection pools.
+  - `runtime/awslambda.Run` subtracts `DefaultShutdownMargin` (5 s) from `Lambda-Runtime-Deadline-Ms` and cancels with `agentloops.ErrInterrupted` so traces and OTel metrics flush before Lambda freezes the sandbox.
+- **Secrets:** Inject LLM API keys (Anthropic, OpenAI, Gemini) via ECS Task Definition `secrets` (AWS Secrets Manager / SSM Parameter Store) or Lambda environment/extension — zero AWS Secrets Manager SDK in Go code. Note that AWS Bedrock is not currently a wire adapter in `descoped/llm-client`.
+- **Observability:** Wire `adapters/otel` (`NewSpanStarter` + `llm-client/otel/go`) to AWS ADOT Collector, CloudWatch OTLP, or Grafana Cloud, and flush with `Shutdown(flushCtx)` / `ForceFlush(flushCtx)` before exit.
+- **Emergency Kill Switch:** Activate from the operator role with:
+  ```bash
+  printf 'maintenance pause' | aws s3 cp - s3://YOUR_BUCKET_NAME/YOUR_PREFIX/control/KILLSWITCH
+  ```
+  Clear with `aws s3 rm s3://YOUR_BUCKET_NAME/YOUR_PREFIX/control/KILLSWITCH`.

@@ -1,0 +1,23 @@
+# syntax=docker/dockerfile:1
+
+# Static CGO_ENABLED=0 multi-stage container for AWS ECS Fargate Spot (and
+# local Docker / Cloud Run Jobs). Builds ./examples/aws_worker by default;
+# override TARGET_PKG for your own worker binary.
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+# BuildKit populates TARGETARCH from --platform; defaults to arm64 when unset.
+ARG TARGETARCH=arm64
+ARG TARGET_PKG=./examples/aws_worker
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags="-s -w" -o /out/worker "${TARGET_PKG}"
+
+# For tasks that run tools/git or external CLI commands inside the container,
+# replace distroless with alpine:3.21 + git + ca-certificates and a non-root user.
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=builder /out/worker /worker
+ENTRYPOINT ["/worker"]
