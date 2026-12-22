@@ -11,8 +11,11 @@ import (
 )
 
 const (
-	DefaultMaxToolOutputBytes = 32 * 1024
-	DefaultKillSwitchPoll     = 10 * time.Second
+	DefaultMaxToolOutputBytes    = 32 * 1024
+	DefaultMaxToolMediaBytes     = 4 * 1024 * 1024
+	DefaultMaxTotalMediaBytes    = 16 * 1024 * 1024
+	DefaultMaxMediaBlocksPerTurn = 8
+	DefaultKillSwitchPoll        = 10 * time.Second
 )
 
 var (
@@ -110,18 +113,32 @@ type Budget struct {
 	// MaxTotalTokens caps cumulative input + output tokens across the run (0 = unlimited).
 	MaxTotalTokens uint64 `json:"max_total_tokens"`
 	// MaxOutputTokens caps cumulative output tokens across the run (0 = unlimited).
-	MaxOutputTokens    uint64   `json:"max_output_tokens,omitempty"`
-	MaxWallClock       Duration `json:"max_wall_clock"`
-	MaxToolCalls       int      `json:"max_tool_calls,omitempty"`
-	MaxToolOutputBytes int      `json:"max_tool_output_bytes,omitempty"`
-	ToolTimeout        Duration `json:"tool_timeout,omitempty"`
-	MaxRevisions       int      `json:"max_revisions,omitempty"`
-	CheckerReserve     Reserve  `json:"checker_reserve,omitzero"`
-	KillSwitchPoll     Duration `json:"kill_switch_poll,omitempty"`
+	MaxOutputTokens uint64 `json:"max_output_tokens,omitempty"`
+	// MaxWebSearchRequests caps cumulative server-side web search requests across the run (0 = unlimited).
+	MaxWebSearchRequests  uint64   `json:"max_web_search_requests,omitempty"`
+	MaxWallClock          Duration `json:"max_wall_clock"`
+	MaxToolCalls          int      `json:"max_tool_calls,omitempty"`
+	MaxToolOutputBytes    int      `json:"max_tool_output_bytes,omitempty"`
+	MaxToolMediaBytes     int      `json:"max_tool_media_bytes,omitempty"`
+	MaxTotalMediaBytes    int      `json:"max_total_media_bytes,omitempty"`
+	MaxMediaBlocksPerTurn int      `json:"max_media_blocks_per_turn,omitempty"`
+	ToolTimeout           Duration `json:"tool_timeout,omitempty"`
+	MaxRevisions          int      `json:"max_revisions,omitempty"`
+	CheckerReserve        Reserve  `json:"checker_reserve,omitzero"`
+	KillSwitchPoll        Duration `json:"kill_switch_poll,omitempty"`
 }
 
 func (b Budget) EffectiveMaxToolOutputBytes() int {
 	return cmp.Or(max(b.MaxToolOutputBytes, 0), DefaultMaxToolOutputBytes)
+}
+func (b Budget) EffectiveMaxToolMediaBytes() int {
+	return cmp.Or(max(b.MaxToolMediaBytes, 0), DefaultMaxToolMediaBytes)
+}
+func (b Budget) EffectiveMaxTotalMediaBytes() int {
+	return cmp.Or(max(b.MaxTotalMediaBytes, 0), DefaultMaxTotalMediaBytes)
+}
+func (b Budget) EffectiveMaxMediaBlocksPerTurn() int {
+	return cmp.Or(max(b.MaxMediaBlocksPerTurn, 0), DefaultMaxMediaBlocksPerTurn)
 }
 func (b Budget) EffectiveKillSwitchPoll() time.Duration {
 	return cmp.Or(max(b.KillSwitchPoll.Std(), 0), DefaultKillSwitchPoll)
@@ -132,6 +149,7 @@ type Usage struct {
 	CachedInputTokens uint64        `json:"cached_input_tokens"`
 	OutputTokens      uint64        `json:"output_tokens"`
 	WebSearchRequests uint64        `json:"web_search_requests,omitempty"`
+	MediaBytes        int           `json:"media_bytes,omitempty"`
 	Turns             int           `json:"turns"`
 	ToolCalls         int           `json:"tool_calls"`
 	Revisions         int           `json:"revisions"`
@@ -143,7 +161,7 @@ func (u Usage) TotalTokens() uint64 { return u.InputTokens + u.OutputTokens }
 type ToolOutput struct {
 	Content string
 	IsError bool
-	// Media holds images/documents returned by the tool; size is bounded by the host tool (not MaxToolOutputBytes).
+	// Media holds images/documents returned by the tool; bounded by Budget media byte/block limits and rejected when IsError is true.
 	Media []llmclient.MediaBlock
 	Data  map[string]any
 }
