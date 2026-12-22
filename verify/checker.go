@@ -70,6 +70,7 @@ func (c *Checker) Verify(ctx context.Context, artifact agentloops.Artifact, fact
 	untrusted := []agentloops.Untrusted{{
 		Source:  "maker-artifact",
 		Content: string(artJSON),
+		Media:   slices.Clone(artifact.Media),
 	}}
 	if facts != nil && len(artifact.Citations) > 0 {
 		cited, err := facts.Query(ctx, agentloops.FactQuery{IDs: artifact.Citations})

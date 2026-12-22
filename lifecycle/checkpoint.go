@@ -8,6 +8,7 @@ import (
 	"time"
 
 	agentloops "github.com/descoped/agent-loops"
+	llmclient "github.com/descoped/llm-client/go"
 )
 
 // ApprovalCheckpoint pins an artifact digest and state version across an
@@ -23,11 +24,36 @@ type ApprovalCheckpoint struct {
 	Metadata       map[string]string `json:"metadata,omitempty"`
 }
 
-// HashArtifact computes the SHA-256 hex digest of a serialized Artifact.
+// HashArtifact computes the SHA-256 hex digest of a serialized Artifact,
+// also folding in any attached Artifact.Media blocks so approval checkpoints
+// detect swapped visual or PDF attachments.
 func HashArtifact(a agentloops.Artifact) string {
 	raw, _ := json.Marshal(a)
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+	h := sha256.New()
+	_, _ = h.Write(raw)
+	for _, mb := range a.Media {
+		_, _ = h.Write([]byte{0})
+		var src llmclient.MediaSource
+		switch m := mb.(type) {
+		case llmclient.ImageBlock:
+			_, _ = h.Write([]byte("image:"))
+			src = m.Source
+		case llmclient.DocumentBlock:
+			_, _ = h.Write([]byte("document:"))
+			if m.Filename != nil {
+				_, _ = h.Write([]byte(*m.Filename))
+			}
+			_, _ = h.Write([]byte(":"))
+			src = m.Source
+		}
+		switch s := src.(type) {
+		case llmclient.Base64Source:
+			_, _ = h.Write([]byte("b64:" + s.MediaType + ":" + s.Data))
+		case llmclient.URLSource:
+			_, _ = h.Write([]byte("url:" + s.URL))
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // CheckResume verifies that cp has not expired, state has not drifted, and

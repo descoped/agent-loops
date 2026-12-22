@@ -5,10 +5,13 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -17,11 +20,14 @@ import (
 	"unicode/utf8"
 
 	agentloops "github.com/descoped/agent-loops"
+	llmclient "github.com/descoped/llm-client/go"
 )
 
 const (
 	// DefaultMaxFileBytes is the default maximum bytes returned by read_file and scanned by search_text.
 	DefaultMaxFileBytes = 64 * 1024
+	// DefaultMaxMediaBytes is the default maximum raw file bytes returned by read_media (2 MiB).
+	DefaultMaxMediaBytes = 2 * 1024 * 1024
 	// DefaultMaxEntries is the default maximum entries returned by list_files.
 	DefaultMaxEntries = 500
 	// DefaultMaxMatches is the default maximum matches returned by search_text.
@@ -52,13 +58,21 @@ func WithMaxMatches(n int) Option {
 	}
 }
 
+// WithMaxMediaBytes sets the maximum raw file size accepted by read_media.
+func WithMaxMediaBytes(n int) Option {
+	return func(s *ReadOnlySet) {
+		s.maxMediaBytes = n
+	}
+}
+
 // ReadOnlySet manages a set of read-only workspace tools confined to an os.Root.
 type ReadOnlySet struct {
-	root         *os.Root
-	access       agentloops.Access
-	maxFileBytes int
-	maxEntries   int
-	maxMatches   int
+	root          *os.Root
+	access        agentloops.Access
+	maxFileBytes  int
+	maxMediaBytes int
+	maxEntries    int
+	maxMatches    int
 }
 
 // NewReadOnly opens rootDir with os.OpenRoot and returns a configured ReadOnlySet.
@@ -69,9 +83,10 @@ func NewReadOnly(rootDir string, untrusted bool, opts ...Option) (*ReadOnlySet, 
 		return nil, errors.New("rootDir must not be empty")
 	}
 	s := &ReadOnlySet{
-		maxFileBytes: DefaultMaxFileBytes,
-		maxEntries:   DefaultMaxEntries,
-		maxMatches:   DefaultMaxMatches,
+		maxFileBytes:  DefaultMaxFileBytes,
+		maxMediaBytes: DefaultMaxMediaBytes,
+		maxEntries:    DefaultMaxEntries,
+		maxMatches:    DefaultMaxMatches,
 	}
 	if untrusted {
 		s.access = agentloops.AccessUntrustedInput
@@ -83,6 +98,9 @@ func NewReadOnly(rootDir string, untrusted bool, opts ...Option) (*ReadOnlySet, 
 	}
 	if s.maxFileBytes <= 0 {
 		return nil, errors.New("maxFileBytes must be positive")
+	}
+	if s.maxMediaBytes <= 0 {
+		return nil, errors.New("maxMediaBytes must be positive")
 	}
 	if s.maxEntries <= 0 {
 		return nil, errors.New("maxEntries must be positive")
@@ -113,12 +131,143 @@ func (s *ReadOnlySet) Access() agentloops.Access {
 }
 
 // Tools returns the read_file, list_files, and search_text tools bound to this workspace.
+// Use ReadMediaTool to opt in to image/PDF reading (read_media) confined to the same os.Root.
 func (s *ReadOnlySet) Tools() []agentloops.Tool {
 	return []agentloops.Tool{
 		s.readFileTool(),
 		s.listFilesTool(),
 		s.searchTextTool(),
 	}
+}
+
+// ReadMediaTool returns a read-only os.Root-confined tool ("read_media") that reads
+// allowlisted images (PNG, JPEG, GIF, WebP) and PDFs into ToolOutput.Media.
+func (s *ReadOnlySet) ReadMediaTool() agentloops.Tool {
+	return &readMediaTool{set: s}
+}
+
+type readMediaTool struct {
+	set *ReadOnlySet
+}
+
+func (t *readMediaTool) Definition() llmclient.ToolDefinition {
+	return llmclient.ToolDefinition{
+		Name:        "read_media",
+		Description: "Read an image (PNG, JPEG, GIF, WebP) or PDF file inside the workspace as media.",
+		InputSchema: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"required":             []string{"path"},
+			"properties": map[string]any{
+				"path": map[string]any{
+					"type":        "string",
+					"description": "Relative slash-separated image or PDF path inside the workspace.",
+				},
+			},
+		},
+	}
+}
+
+func (t *readMediaTool) Access() agentloops.Access { return t.set.access }
+
+func (t *readMediaTool) Execute(ctx context.Context, raw json.RawMessage) (agentloops.ToolOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return agentloops.ToolOutput{}, err
+	}
+	var in readFileInput
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		return agentloops.ToolOutput{Content: fmt.Sprintf("invalid arguments for \"read_media\": %v", err), IsError: true}, nil
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return agentloops.ToolOutput{Content: "invalid arguments for \"read_media\": unexpected trailing data", IsError: true}, nil
+	}
+	cleanPath, err := validateRelPath(in.Path, false)
+	if err != nil {
+		return agentloops.ToolOutput{Content: err.Error(), IsError: true}, nil
+	}
+	extMIME, ok := allowedMediaExt(cleanPath)
+	if !ok {
+		return agentloops.ToolOutput{Content: fmt.Sprintf("unsupported media file extension for %q (allowed: png, jpg, jpeg, gif, webp, pdf)", cleanPath), IsError: true}, nil
+	}
+	info, err := t.set.root.Lstat(cleanPath)
+	if err != nil {
+		if errors.Is(err, os.ErrClosed) {
+			return agentloops.ToolOutput{}, err
+		}
+		return agentloops.ToolOutput{Content: fmt.Sprintf("cannot stat %q: %v", cleanPath, err), IsError: true}, nil
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return agentloops.ToolOutput{Content: fmt.Sprintf("%q must be a regular non-symlink file", cleanPath), IsError: true}, nil
+	}
+	f, err := t.set.root.Open(cleanPath)
+	if err != nil {
+		if errors.Is(err, os.ErrClosed) {
+			return agentloops.ToolOutput{}, err
+		}
+		return agentloops.ToolOutput{Content: fmt.Sprintf("cannot open %q: %v", cleanPath, err), IsError: true}, nil
+	}
+	defer func() { _ = f.Close() }()
+	finfo, err := f.Stat()
+	if err != nil {
+		if errors.Is(err, os.ErrClosed) {
+			return agentloops.ToolOutput{}, err
+		}
+		return agentloops.ToolOutput{Content: fmt.Sprintf("cannot stat %q: %v", cleanPath, err), IsError: true}, nil
+	}
+	if !finfo.Mode().IsRegular() {
+		return agentloops.ToolOutput{Content: fmt.Sprintf("%q is not a regular file", cleanPath), IsError: true}, nil
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, int64(t.set.maxMediaBytes)+1))
+	if err != nil {
+		return agentloops.ToolOutput{Content: fmt.Sprintf("cannot read %q: %v", cleanPath, err), IsError: true}, nil
+	}
+	if len(data) == 0 {
+		return agentloops.ToolOutput{Content: fmt.Sprintf("%q is empty", cleanPath), IsError: true}, nil
+	}
+	if len(data) > t.set.maxMediaBytes {
+		return agentloops.ToolOutput{Content: fmt.Sprintf("%q exceeds max media size %d bytes", cleanPath, t.set.maxMediaBytes), IsError: true}, nil
+	}
+	if !matchesMediaMagic(extMIME, data) {
+		return agentloops.ToolOutput{Content: fmt.Sprintf("%q file content does not match %s", cleanPath, extMIME), IsError: true}, nil
+	}
+	b64 := base64.StdEncoding.EncodeToString(data)
+	var block llmclient.MediaBlock
+	if extMIME == "application/pdf" {
+		fn := path.Base(cleanPath)
+		block = llmclient.DocumentBlock{Source: llmclient.Base64Source{MediaType: extMIME, Data: b64}, Filename: &fn}
+	} else {
+		block = llmclient.ImageBlock{Source: llmclient.Base64Source{MediaType: extMIME, Data: b64}}
+	}
+	meta, _ := json.Marshal(map[string]any{"path": cleanPath, "media_type": extMIME, "bytes": len(data)})
+	return agentloops.ToolOutput{Content: string(meta), Media: []llmclient.MediaBlock{block}}, nil
+}
+
+func allowedMediaExt(rel string) (string, bool) {
+	switch strings.ToLower(path.Ext(rel)) {
+	case ".png":
+		return "image/png", true
+	case ".jpg", ".jpeg":
+		return "image/jpeg", true
+	case ".gif":
+		return "image/gif", true
+	case ".webp":
+		return "image/webp", true
+	case ".pdf":
+		return "application/pdf", true
+	default:
+		return "", false
+	}
+}
+
+func matchesMediaMagic(wantMIME string, data []byte) bool {
+	if wantMIME == "application/pdf" {
+		return bytes.HasPrefix(data, []byte("%PDF-"))
+	}
+	return http.DetectContentType(data) == wantMIME
 }
 
 type readFileInput struct {

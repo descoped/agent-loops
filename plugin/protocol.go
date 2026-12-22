@@ -11,6 +11,7 @@ import (
 	"io"
 
 	agentloops "github.com/descoped/agent-loops"
+	llmclient "github.com/descoped/llm-client/go"
 )
 
 const (
@@ -61,9 +62,18 @@ type Response struct {
 	Error    string                 `json:"error,omitempty"`
 }
 
+type wireMediaBlock struct {
+	Type      string  `json:"type"`
+	MediaType string  `json:"media_type,omitempty"`
+	Data      string  `json:"data,omitempty"`
+	URL       string  `json:"url,omitempty"`
+	Filename  *string `json:"filename,omitempty"`
+}
+
 type wireToolOutput struct {
-	Content string `json:"content"`
-	IsError bool   `json:"is_error,omitempty"`
+	Content string           `json:"content"`
+	IsError bool             `json:"is_error,omitempty"`
+	Media   []wireMediaBlock `json:"media,omitempty"`
 }
 
 type wireResponse struct {
@@ -76,7 +86,7 @@ type wireResponse struct {
 	Error    string              `json:"error,omitempty"`
 }
 
-func (w wireResponse) toResponse() Response {
+func (w wireResponse) toResponse() (Response, error) {
 	r := Response{
 		Version:  w.Version,
 		OK:       w.OK,
@@ -86,12 +96,46 @@ func (w wireResponse) toResponse() Response {
 		Error:    w.Error,
 	}
 	if w.Output != nil {
+		var media []llmclient.MediaBlock
+		if len(w.Output.Media) > 0 {
+			media = make([]llmclient.MediaBlock, 0, len(w.Output.Media))
+			for i, wm := range w.Output.Media {
+				var src llmclient.MediaSource
+				switch {
+				case wm.Data != "" && wm.URL != "":
+					return Response{}, fmt.Errorf("plugin output media[%d] must not set both data and url", i)
+				case wm.Data != "":
+					if wm.MediaType == "" {
+						return Response{}, fmt.Errorf("plugin output media[%d] base64 source requires media_type", i)
+					}
+					src = llmclient.Base64Source{MediaType: wm.MediaType, Data: wm.Data}
+				case wm.URL != "":
+					src = llmclient.URLSource{URL: wm.URL}
+				default:
+					return Response{}, fmt.Errorf("plugin output media[%d] requires data or url", i)
+				}
+				switch wm.Type {
+				case "image":
+					media = append(media, llmclient.ImageBlock{Source: src})
+				case "document":
+					var fn *string
+					if wm.Filename != nil {
+						v := *wm.Filename
+						fn = &v
+					}
+					media = append(media, llmclient.DocumentBlock{Source: src, Filename: fn})
+				default:
+					return Response{}, fmt.Errorf("plugin output media[%d] unsupported type %q", i, wm.Type)
+				}
+			}
+		}
 		r.Output = &agentloops.ToolOutput{
 			Content: w.Output.Content,
 			IsError: w.Output.IsError,
+			Media:   media,
 		}
 	}
-	return r
+	return r, nil
 }
 
 // MarshalJSON encodes Response using canonical snake_case wire field names.
@@ -105,9 +149,32 @@ func (r Response) MarshalJSON() ([]byte, error) {
 		Error:    r.Error,
 	}
 	if r.Output != nil {
+		var wMedia []wireMediaBlock
+		for i, mb := range r.Output.Media {
+			var wm wireMediaBlock
+			var src llmclient.MediaSource
+			switch m := mb.(type) {
+			case llmclient.ImageBlock:
+				wm.Type, src = "image", m.Source
+			case llmclient.DocumentBlock:
+				wm.Type, src, wm.Filename = "document", m.Source, m.Filename
+			default:
+				return nil, fmt.Errorf("unsupported output media[%d] type %T", i, mb)
+			}
+			switch s := src.(type) {
+			case llmclient.Base64Source:
+				wm.MediaType, wm.Data = s.MediaType, s.Data
+			case llmclient.URLSource:
+				wm.URL = s.URL
+			default:
+				return nil, fmt.Errorf("unsupported output media[%d] source %T", i, src)
+			}
+			wMedia = append(wMedia, wm)
+		}
 		w.Output = &wireToolOutput{
 			Content: r.Output.Content,
 			IsError: r.Output.IsError,
+			Media:   wMedia,
 		}
 	}
 	return json.Marshal(w)
@@ -136,7 +203,11 @@ func (r *Response) UnmarshalJSON(data []byte) error {
 	if w.Version != ProtocolVersion {
 		return fmt.Errorf("unsupported plugin protocol version %d (want %d)", w.Version, ProtocolVersion)
 	}
-	*r = w.toResponse()
+	resp, err := w.toResponse()
+	if err != nil {
+		return err
+	}
+	*r = resp
 	return nil
 }
 
