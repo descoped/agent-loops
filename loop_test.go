@@ -2243,4 +2243,51 @@ func TestLoopWebSearchAndMediaBudgetCaps(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("nil media block or source fails closed", func(t *testing.T) {
+		var saw []llmclient.ToolResultBlock
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			if callIdx == 0 {
+				return &llmclient.LlmResponse{
+					Content: []llmclient.ContentBlock{
+						llmclient.ToolUseBlock{ID: "t-nil-block", Name: "bad_media", Input: map[string]any{"k": "block"}},
+						llmclient.ToolUseBlock{ID: "t-nil-src", Name: "bad_media", Input: map[string]any{"k": "src"}},
+					},
+					FinishReason: llmclient.FinishReasonToolUse{}, ModelID: req.Model,
+				}, nil
+			}
+			for _, b := range req.Messages[len(req.Messages)-1].Content {
+				if tr, ok := b.(llmclient.ToolResultBlock); ok {
+					saw = append(saw, tr)
+				}
+			}
+			return &llmclient.LlmResponse{
+				Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "ok"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+			}, nil
+		}
+		badTool := funcTool{
+			def: llmclient.ToolDefinition{Name: "bad_media", Description: "bad", InputSchema: map[string]any{"type": "object"}},
+			fn: func(_ context.Context, raw json.RawMessage) (agentloops.ToolOutput, error) {
+				var in struct{ K string }
+				_ = json.Unmarshal(raw, &in)
+				if in.K == "block" {
+					return agentloops.ToolOutput{Content: "x", Media: []llmclient.MediaBlock{nil}}, nil
+				}
+				return agentloops.ToolOutput{Content: "x", Media: []llmclient.MediaBlock{llmclient.ImageBlock{Source: nil}}}, nil
+			},
+		}
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Tools: []agentloops.Tool{badTool}, Budget: agentloops.Budget{MaxTurns: 3},
+		}, agentloops.RunRequest{RunID: "run-nil-media", Prompt: agentloops.Prompt{Task: "go"}})
+		if res.StopReason != agentloops.StopCompleted || len(saw) != 2 {
+			t.Fatalf("expected completed with 2 rejected results, got stop=%s saw=%d err=%v", res.StopReason, len(saw), res.Err)
+		}
+		for i, tr := range saw {
+			if !tr.IsError || len(tr.Media) != 0 || !strings.Contains(tr.Output, "unsupported media block") {
+				t.Fatalf("result %d expected fail-closed unsupported media error, got %+v", i, tr)
+			}
+		}
+	})
 }

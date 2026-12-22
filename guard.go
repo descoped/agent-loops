@@ -82,7 +82,7 @@ func (t *BudgetTracker) CheckTurn(isChecker bool) (StopReason, bool) {
 	if t.budget.MaxOutputTokens > 0 && t.usage.OutputTokens >= t.budget.MaxOutputTokens {
 		return StopMaxTokens, false
 	}
-	if t.budget.MaxWebSearchRequests > 0 && t.usage.WebSearchRequests >= t.budget.MaxWebSearchRequests {
+	if !isChecker && t.budget.MaxWebSearchRequests > 0 && t.usage.WebSearchRequests >= t.budget.MaxWebSearchRequests {
 		return StopMaxTokens, false
 	}
 	return "", true

@@ -301,7 +301,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 					}
 					return fail(stopOrErr(), fmt.Errorf("tool %q: %w", call.Name, tErr))
 				}
-				acceptedMedia, toolDetails := enforceToolMedia(&out, cfg.Budget, tracker, &turnMediaBlocks)
+				acceptedMedia, toolDetails := enforceToolMedia(&out, tracker, &turnMediaBlocks)
 				emit(TraceEvent{TurnIndex: turn, Kind: TraceToolEnd, ToolName: call.Name, Details: toolDetails})
 				if out.IsError {
 					errs++
@@ -500,35 +500,44 @@ func stripThinking(msgs []llmclient.Message) []llmclient.Message {
 	return out
 }
 
-func mediaSourceBytes(src llmclient.MediaSource) int {
+func mediaSourceBytes(src llmclient.MediaSource) (int, bool) {
 	switch s := src.(type) {
 	case llmclient.Base64Source:
-		return len(s.Data)
+		return len(s.Data), true
 	case llmclient.URLSource:
-		return len(s.URL)
+		return len(s.URL), true
 	default:
-		return 0
+		return 0, false
 	}
 }
 
-func mediaBlocksBytes(blocks []llmclient.MediaBlock) int {
+func mediaBlocksBytes(blocks []llmclient.MediaBlock) (int, bool) {
 	total := 0
 	for _, b := range blocks {
+		var src llmclient.MediaSource
 		switch m := b.(type) {
 		case llmclient.ImageBlock:
-			total += mediaSourceBytes(m.Source)
+			src = m.Source
 		case llmclient.DocumentBlock:
-			total += mediaSourceBytes(m.Source)
+			src = m.Source
+		default:
+			return 0, false
 		}
+		n, ok := mediaSourceBytes(src)
+		if !ok {
+			return 0, false
+		}
+		total += n
 	}
-	return total
+	return total, true
 }
 
-func enforceToolMedia(out *ToolOutput, budget Budget, tracker *BudgetTracker, turnBlocks *int) ([]llmclient.MediaBlock, map[string]any) {
+func enforceToolMedia(out *ToolOutput, tracker *BudgetTracker, turnBlocks *int) ([]llmclient.MediaBlock, map[string]any) {
 	if len(out.Media) == 0 {
 		return nil, nil
 	}
-	mb := mediaBlocksBytes(out.Media)
+	budget := tracker.Budget()
+	mb, ok := mediaBlocksBytes(out.Media)
 	reject := func(msg string) ([]llmclient.MediaBlock, map[string]any) {
 		if msg != "" {
 			out.IsError, out.Content, out.Data = true, msg, nil
@@ -538,6 +547,8 @@ func enforceToolMedia(out *ToolOutput, budget Budget, tracker *BudgetTracker, tu
 	switch {
 	case out.IsError:
 		return reject("")
+	case !ok:
+		return reject("tool media output contains unsupported media block")
 	case *turnBlocks+len(out.Media) > budget.EffectiveMaxMediaBlocksPerTurn():
 		return reject("tool media output exceeded per-turn block limit")
 	case mb > budget.EffectiveMaxToolMediaBytes():

@@ -114,12 +114,16 @@ type Budget struct {
 	MaxTotalTokens uint64 `json:"max_total_tokens"`
 	// MaxOutputTokens caps cumulative output tokens across the run (0 = unlimited).
 	MaxOutputTokens uint64 `json:"max_output_tokens,omitempty"`
-	// MaxWebSearchRequests caps cumulative server-side web search requests across the run (0 = unlimited).
-	MaxWebSearchRequests  uint64   `json:"max_web_search_requests,omitempty"`
-	MaxWallClock          Duration `json:"max_wall_clock"`
-	MaxToolCalls          int      `json:"max_tool_calls,omitempty"`
-	MaxToolOutputBytes    int      `json:"max_tool_output_bytes,omitempty"`
-	MaxToolMediaBytes     int      `json:"max_tool_media_bytes,omitempty"`
+	// MaxWebSearchRequests caps cumulative server-side web search requests across authoring turns
+	// (0 = unlimited). Checked between turns; reaching the cap stops authoring with StopMaxTokens
+	// while keeping the checker reserve intact in RunVerified.
+	MaxWebSearchRequests uint64   `json:"max_web_search_requests,omitempty"`
+	MaxWallClock         Duration `json:"max_wall_clock"`
+	MaxToolCalls         int      `json:"max_tool_calls,omitempty"`
+	MaxToolOutputBytes   int      `json:"max_tool_output_bytes,omitempty"`
+	// MaxToolMediaBytes caps encoded media bytes per tool result (base64 text length or URL length; 0 uses DefaultMaxToolMediaBytes).
+	MaxToolMediaBytes int `json:"max_tool_media_bytes,omitempty"`
+	// MaxTotalMediaBytes caps cumulative encoded media bytes across the run (0 uses DefaultMaxTotalMediaBytes).
 	MaxTotalMediaBytes    int      `json:"max_total_media_bytes,omitempty"`
 	MaxMediaBlocksPerTurn int      `json:"max_media_blocks_per_turn,omitempty"`
 	ToolTimeout           Duration `json:"tool_timeout,omitempty"`
