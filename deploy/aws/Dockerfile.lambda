@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1
+
+# AWS Lambda custom runtime (provided.al2023) container image using the
+# zero-dependency runtime/awslambda runner. Works locally with the built-in
+# AWS Lambda Runtime Interface Emulator (RIE) and on AWS Lambda container image
+# deployments. For zip deployments, copy /var/runtime/bootstrap directly.
+FROM golang:1.26-alpine AS builder
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+ARG TARGETARCH=arm64
+ARG TARGET_PKG=./examples/aws_worker
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags="-s -w" -o /out/bootstrap "${TARGET_PKG}"
+
+FROM public.ecr.aws/lambda/provided:al2023
+COPY --from=builder /out/bootstrap ${LAMBDA_RUNTIME_DIR}/bootstrap
+CMD ["agent-loops"]

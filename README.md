@@ -27,7 +27,7 @@ Cloud-agnostic, local-first, serverless agent loop orchestrator in Go, built dir
 - `github.com/descoped/agent-loops/adapters/wasm` *(separate `go.mod`)* — pure-Go (`wazero`, `CGO_ENABLED=0`) WASI Preview 1 plugin runtime for tools and verifiers with zero host FS/network/env/args, fresh per-call module instances, bounded stdout/stderr, memory-page caps, and `WithCloseOnContextDone` timeout enforcement.
 - `examples/fact_checked_digest` — runnable offline end-to-end Maker ≠ Checker digest host backed by checked-in replay cassettes (`go run ./examples/fact_checked_digest`).
 - `examples/local_code_maintenance` — runnable Maker ≠ Checker code maintenance host in an isolated git worktree (`go run ./examples/local_code_maintenance` offline via replay cassettes, or `--live` with `ANTHROPIC_API_KEY` + `OPENAI_API_KEY` and streaming deltas; note that allowlisting `go` in a worktree is a local demo convenience, not an OS sandbox).
-- `examples/aws_worker` — dual-mode offline reference worker running as an AWS Lambda custom runtime (`provided.al2023`, warm reusable `Router`) when `AWS_LAMBDA_RUNTIME_API` is set or as an ECS Fargate Spot one-shot task (`WithSignalInterrupt` + `ClaimRun` + `StopReason.ExitCode()`) when unset.
+- `examples/aws_worker` — dual-mode offline reference worker running as an AWS Lambda custom runtime (`provided.al2023`, warm reusable `Router`) when `AWS_LAMBDA_RUNTIME_API` is set or as an ECS Fargate Spot one-shot task (`WithSignalInterrupt` + `ClaimRun` + `StopReason.ExitCode()`) when unset. See `deploy/aws/` for `Dockerfile.fargate`, `Dockerfile.lambda`, least-privilege IAM policies, and local-first → cloud AWS verification steps.
 
 ## Development
 

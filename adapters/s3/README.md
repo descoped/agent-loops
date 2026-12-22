@@ -12,3 +12,15 @@ Pure-Go (`CGO_ENABLED=0`) AWS S3 and Cloudflare R2 implementations of `agentloop
 ## Cloudflare R2
 
 Configure `*s3.Client` with `BaseEndpoint` pointing at your R2 endpoint and `UsePathStyle: true`, then pass it directly to `NewStateStore`, `NewFactStore`, `NewTraceSink`, and `NewKillSwitch`.
+
+## Live Integration Smoke Test
+
+`s3_integration_test.go` (`//go:build integration`) verifies `StateStore` CAS, 10-way concurrent `lifecycle.ClaimRun`, `ApprovalCheckpoint`/`CheckResume`, `KillSwitch`, sharded `FactStore`, and segmented `TraceSink` against a real AWS S3 bucket, Cloudflare R2, or local S3-compatible emulator (MinIO/RustFS/LocalStack), cleaning up all objects written under its unique test prefix:
+
+```bash
+AGENT_LOOPS_S3_TEST_BUCKET=your-scratch-bucket \
+AWS_REGION=eu-west-1 \
+GOWORK=off go test -tags=integration -v -race ./...
+```
+
+Optional environment variables: `AGENT_LOOPS_S3_TEST_ENDPOINT`, `AGENT_LOOPS_S3_TEST_PATH_STYLE=true`, `AGENT_LOOPS_S3_TEST_PREFIX`, `AGENT_LOOPS_S3_TEST_REGION`, and `AGENT_LOOPS_S3_TEST_SKIP_KILLSWITCH_WRITE=true` (verifies a read-only Agent IAM role cannot write `control/KILLSWITCH`). See [deploy/aws/README.md](../../deploy/aws/README.md) for IAM policies and container blueprints.
