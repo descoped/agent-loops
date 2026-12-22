@@ -43,38 +43,28 @@ func NewRouter(cfg RouterConfig, creds map[string]*llmclient.ProviderCredential,
 	if err := validateRouterConfig(cfg); err != nil {
 		return nil, err
 	}
-	r := &Router{
-		cfg:       cfg,
-		providers: make(map[string]llmclient.LlmProvider, len(cfg.Profiles)),
-		sink:      sink,
-		runID:     runID,
-		obs:       &routerObserver{sink: sink, runID: runID, ext: cfg.Observer},
-	}
+	r := &Router{cfg: cfg, providers: make(map[string]llmclient.LlmProvider, len(cfg.Profiles)), sink: sink, runID: runID, obs: &routerObserver{sink: sink, runID: runID, ext: cfg.Observer}}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = r.Close()
+		}
+	}()
 	for _, p := range cfg.Profiles {
 		cred := creds[p.ID()]
 		if cred == nil && !p.AllowsAuthless() {
-			_ = r.Close()
 			return nil, fmt.Errorf("missing credential for profile %q", p.ID())
 		}
-		opts := llmclient.DefaultClientOptions()
-		po := cfg.ProfileOptions[p.ID()]
-		opts.UnaryDeadline = cmp.Or(po.UnaryDeadline.Std(), opts.UnaryDeadline)
-		opts.AwaitingResponse = cmp.Or(po.AwaitingResponse.Std(), opts.AwaitingResponse)
-		opts.StreamIdle = cmp.Or(po.StreamIdle.Std(), opts.StreamIdle)
-		if po.RetryPolicy != nil {
-			opts.RetryPolicy = po.RetryPolicy
-		}
-		opts.Limiter = po.Limiter
-		opts.Observer = r.obs
+		opts, po := llmclient.DefaultClientOptions(), cfg.ProfileOptions[p.ID()]
+		opts.UnaryDeadline, opts.AwaitingResponse, opts.StreamIdle = cmp.Or(po.UnaryDeadline.Std(), opts.UnaryDeadline), cmp.Or(po.AwaitingResponse.Std(), opts.AwaitingResponse), cmp.Or(po.StreamIdle.Std(), opts.StreamIdle)
+		opts.RetryPolicy, opts.Limiter, opts.Observer = cmp.Or(po.RetryPolicy, opts.RetryPolicy), po.Limiter, r.obs
 		prov, err := llmclient.CreateProvider(p, cred, opts)
 		if err != nil {
-			_ = r.Close()
 			return nil, fmt.Errorf("create provider %q: %w", p.ID(), err)
 		}
 		r.providers[p.ID()] = prov
 	}
 	if err := r.validateStartup(); err != nil {
-		_ = r.Close()
 		return nil, err
 	}
 	r.creds = make(map[string]*llmclient.ProviderCredential, len(cfg.Profiles))
@@ -83,6 +73,7 @@ func NewRouter(cfg RouterConfig, creds map[string]*llmclient.ProviderCredential,
 			r.creds[p.ID()] = c
 		}
 	}
+	ok = true
 	return r, nil
 }
 
@@ -245,8 +236,8 @@ func (r *Router) dispatchRole(ctx context.Context, role string, req llmclient.Ll
 		return nil, "", err
 	}
 	if turnIndex > 0 && len(candidates) > 1 {
-		primary := candidates[0]
-		candidates = slices.DeleteFunc(candidates, func(fb ResolvedRoute) bool { return !sameFamily(fb, primary.ProviderKind, primary.ProfileID) })
+		p := candidates[0]
+		candidates = slices.DeleteFunc(candidates, func(fb ResolvedRoute) bool { return !sameFamily(fb, p.ProviderKind, p.ProfileID) })
 	}
 	resp, route, err := r.dispatchCandidates(ctx, candidates, req, turnIndex, stream, onChunk)
 	return resp, route.ProviderKind, err
@@ -277,8 +268,7 @@ func (r *Router) dispatchCandidates(ctx context.Context, candidates []ResolvedRo
 			return resp, c, nil
 		}
 		prev, lastErr = c, err
-		var perr *llmclient.LlmProviderError
-		if errors.As(err, &perr) && perr.Kind == llmclient.ErrKindRateLimited && perr.RateLimitReason == llmclient.RateLimitReasonQuota {
+		if perr, ok := errors.AsType[*llmclient.LlmProviderError](err); ok && perr.Kind == llmclient.ErrKindRateLimited && perr.RateLimitReason == llmclient.RateLimitReasonQuota {
 			if quotaProfiles == nil {
 				quotaProfiles = map[string]struct{}{}
 			}
@@ -293,13 +283,8 @@ func (r *Router) dispatchCandidates(ctx context.Context, candidates []ResolvedRo
 
 func fallbackDetails(prev, next ResolvedRoute, err error) map[string]any {
 	kind, _ := failoverKind(err)
-	d := map[string]any{
-		"from_model": prev.CanonicalModel, "from_profile": prev.ProfileID,
-		"to_model": next.CanonicalModel, "to_profile": next.ProfileID,
-		"error_kind": string(kind),
-	}
-	var perr *llmclient.LlmProviderError
-	if errors.As(err, &perr) {
+	d := map[string]any{"from_model": prev.CanonicalModel, "from_profile": prev.ProfileID, "to_model": next.CanonicalModel, "to_profile": next.ProfileID, "error_kind": string(kind)}
+	if perr, ok := errors.AsType[*llmclient.LlmProviderError](err); ok {
 		if perr.RateLimitReason != "" {
 			d["rate_limit_reason"] = string(perr.RateLimitReason)
 		}
@@ -341,8 +326,8 @@ func dispatchOne(ctx context.Context, prov llmclient.LlmProvider, req llmclient.
 }
 
 func failoverKind(err error) (llmclient.LlmProviderErrorKind, bool) {
-	var perr *llmclient.LlmProviderError
-	if !errors.As(err, &perr) {
+	perr, ok := errors.AsType[*llmclient.LlmProviderError](err)
+	if !ok {
 		return "", false
 	}
 	switch perr.Kind {
@@ -397,15 +382,6 @@ type routerObserver struct {
 	done    chan struct{}
 }
 
-func (o *routerObserver) run(ch <-chan queuedTrace, done chan<- struct{}) {
-	defer close(done)
-	for item := range ch {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = item.sink.Emit(ctx, item.ev)
-		cancel()
-	}
-}
-
 func (o *routerObserver) enqueue(sink TraceSink, ev TraceEvent) {
 	if sink == nil {
 		return
@@ -417,8 +393,16 @@ func (o *routerObserver) enqueue(sink TraceSink, ev TraceEvent) {
 		return
 	}
 	if o.ch == nil {
-		o.ch, o.done = make(chan queuedTrace, 256), make(chan struct{})
-		go o.run(o.ch, o.done)
+		ch, done := make(chan queuedTrace, 256), make(chan struct{})
+		o.ch, o.done = ch, done
+		go func() {
+			defer close(done)
+			for item := range ch {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = item.sink.Emit(ctx, item.ev)
+				cancel()
+			}
+		}()
 	}
 	select {
 	case o.ch <- queuedTrace{sink: sink, ev: ev}:
@@ -429,17 +413,15 @@ func (o *routerObserver) enqueue(sink TraceSink, ev TraceEvent) {
 
 func (o *routerObserver) close() {
 	o.mu.Lock()
-	if o.closed {
-		o.mu.Unlock()
-		return
-	}
-	o.closed = true
-	done := o.done
-	if o.ch != nil {
-		close(o.ch)
+	already, done := o.closed, o.done
+	if !already {
+		o.closed = true
+		if o.ch != nil {
+			close(o.ch)
+		}
 	}
 	o.mu.Unlock()
-	if done != nil {
+	if !already && done != nil {
 		<-done
 	}
 }

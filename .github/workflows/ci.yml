@@ -106,6 +106,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - dir: adapters/otel
+            cgo_zero: true
           - dir: adapters/sqlite
             cgo_zero: true
           - dir: adapters/wasm
