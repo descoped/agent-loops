@@ -23,6 +23,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	agentloops "github.com/descoped/agent-loops"
 	"github.com/descoped/agent-loops/lifecycle"
 )
@@ -66,11 +67,14 @@ func newIntegrationClient(t *testing.T) (*awss3.Client, string, string) {
 	if basePrefix == "" {
 		basePrefix = "agent-loops-it"
 	}
-	var nonce [6]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		t.Fatalf("rand.Read: %v", err)
+	prefix := basePrefix
+	if !strings.EqualFold(strings.TrimSpace(os.Getenv("AGENT_LOOPS_S3_TEST_EXACT_PREFIX")), "true") {
+		var nonce [6]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			t.Fatalf("rand.Read: %v", err)
+		}
+		prefix = basePrefix + "/" + hex.EncodeToString(nonce[:])
 	}
-	prefix := basePrefix + "/" + hex.EncodeToString(nonce[:])
 
 	t.Cleanup(func() {
 		cleanupPrefix(t, client, bucket, prefix)
@@ -215,8 +219,8 @@ func TestIntegrationStateStoreClaimAndCheckpoint(t *testing.T) {
 	if err := lifecycle.CheckResume(time.Now().UTC(), loadedCP, v2, tamperedHash); !errors.Is(err, lifecycle.ErrArtifactMismatch) {
 		t.Fatalf("tampered CheckResume = %v, want ErrArtifactMismatch", err)
 	}
-	if err := lifecycle.CheckResume(time.Now().UTC(), loadedCP, v1, artHash); !errors.Is(err, agentloops.ErrVersionConflict) {
-		t.Fatalf("drifted state CheckResume = %v, want ErrVersionConflict", err)
+	if err := lifecycle.CheckResume(time.Now().UTC(), loadedCP, v1, artHash); !errors.Is(err, lifecycle.ErrCheckpointDrift) {
+		t.Fatalf("drifted state CheckResume = %v, want ErrCheckpointDrift", err)
 	}
 }
 
@@ -237,7 +241,7 @@ func TestIntegrationKillSwitchFactsAndTraceSink(t *testing.T) {
 
 	sentinelKey := joinPrefix(prefix, DefaultKillSwitchKey)
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("AGENT_LOOPS_S3_TEST_SKIP_KILLSWITCH_WRITE")), "true") {
-		// Restricted Agent IAM role verification: PutObject on sentinel MUST be denied.
+		// Restricted Agent IAM role verification: PutObject on sentinel MUST be denied with AccessDenied.
 		_, putErr := client.PutObject(ctx, &awss3.PutObjectInput{
 			Bucket: aws.String(bucket),
 			Key:    aws.String(sentinelKey),
@@ -245,6 +249,10 @@ func TestIntegrationKillSwitchFactsAndTraceSink(t *testing.T) {
 		})
 		if putErr == nil {
 			t.Fatal("restricted agent role succeeded in writing control/KILLSWITCH; IAM policy is too permissive")
+		}
+		apiErr, ok := errors.AsType[smithy.APIError](putErr)
+		if !ok || apiErr.ErrorCode() != "AccessDenied" {
+			t.Fatalf("restricted agent PutObject error = %v, want smithy APIError with code AccessDenied", putErr)
 		}
 	} else {
 		_, err := client.PutObject(ctx, &awss3.PutObjectInput{
@@ -320,23 +328,30 @@ func TestIntegrationKillSwitchFactsAndTraceSink(t *testing.T) {
 
 	listed, err := client.ListObjectsV2(ctx, &awss3.ListObjectsV2Input{
 		Bucket: aws.String(bucket),
-		Prefix: aws.String(joinPrefix(prefix, "traces/run-trace-1/")),
+		Prefix: aws.String(joinPrefix(prefix, "traces/")),
 	})
 	if err != nil {
 		t.Fatalf("ListObjectsV2 traces: %v", err)
 	}
-	if len(listed.Contents) < 2 {
-		t.Fatalf("expected >= 2 flushed trace segments, got %d", len(listed.Contents))
+	var traceKeys []string
+	for _, obj := range listed.Contents {
+		k := aws.ToString(obj.Key)
+		if strings.Contains(k, "/run-trace-1/") {
+			traceKeys = append(traceKeys, k)
+		}
+	}
+	if len(traceKeys) < 2 {
+		t.Fatalf("expected >= 2 flushed trace segments for run-trace-1, got %d (%v)", len(traceKeys), traceKeys)
 	}
 
 	totalEvents := 0
-	for _, obj := range listed.Contents {
+	for _, key := range traceKeys {
 		getOut, err := client.GetObject(ctx, &awss3.GetObjectInput{
 			Bucket: aws.String(bucket),
-			Key:    obj.Key,
+			Key:    aws.String(key),
 		})
 		if err != nil {
-			t.Fatalf("GetObject trace segment %s: %v", aws.ToString(obj.Key), err)
+			t.Fatalf("GetObject trace segment %s: %v", key, err)
 		}
 		raw, readErr := io.ReadAll(getOut.Body)
 		_ = getOut.Body.Close()

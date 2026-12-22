@@ -1,6 +1,8 @@
 # AWS Serverless Deployment Guide (`agent-loops`)
 
-Reference blueprints for running `agent-loops` at **$0 idle cost** on AWS Lambda (`provided.al2023`, `arm64`) and AWS ECS Fargate Spot, backed by `adapters/s3` and `adapters/otel`.
+Reference blueprints for running `agent-loops` at **$0 idle cost** on AWS Lambda (`provided.al2023`, `arm64`) and AWS ECS Fargate Spot, showing how production hosts wire `adapters/s3` and `adapters/otel`.
+
+> Note: By default `Dockerfile.fargate` and `Dockerfile.lambda` build `./examples/aws_worker`, which uses in-memory stores and an offline demo provider so container quick-starts run with zero credentials. Override `TARGET_PKG` with your own worker binary wired to `adapters/s3` and `adapters/otel` for production.
 
 ## Files
 
@@ -38,6 +40,8 @@ curl -sS -XPOST "http://localhost:9000/2015-03-31/functions/function/invocations
   -d '{"run_key":"local-1","task":"Summarize repository status"}'
 
 # Duplicate invocation with the same run_key short-circuits with 0 LLM tokens
+# (within one warm sandbox in the default in-memory example; cross-container
+# deduplication uses adapters/s3.StateStore in production).
 curl -sS -XPOST "http://localhost:9000/2015-03-31/functions/function/invocations" \
   -d '{"run_key":"local-1","task":"Summarize repository status"}'
 ```
@@ -70,7 +74,9 @@ AWS_REGION=eu-west-1 \
 GOWORK=off go test -tags=integration -v -race ./...
 ```
 
-3. To verify a least-privilege Agent role built from `iam-agent-policy.json` (which must NOT be able to write `control/KILLSWITCH`), run with `AGENT_LOOPS_S3_TEST_SKIP_KILLSWITCH_WRITE=true`: the test asserts that absent `control/KILLSWITCH` returns `Halted=false` (`404 NoSuchKey`, not `403 AccessDenied`) **and** that `PutObject` on `control/KILLSWITCH` is denied.
+3. To verify a least-privilege Agent role built from `iam-agent-policy.json` (which must NOT be able to write `control/KILLSWITCH`), run with `AGENT_LOOPS_S3_TEST_SKIP_KILLSWITCH_WRITE=true` and `AGENT_LOOPS_S3_TEST_EXACT_PREFIX=true` (matching `YOUR_PREFIX` in the IAM policy, or grant `it-smoke/*` in the scratch policy). Because the Agent role intentionally lacks `s3:DeleteObject`, clean up scratch objects afterward with a privileged principal or a bucket lifecycle rule. This check explicitly verifies against real AWS S3 that:
+   - absent `control/KILLSWITCH` returns `Halted=false` (`404 NoSuchKey`, not `403 AccessDenied` — confirm on your AWS account before production rollout), and
+   - `PutObject` on `control/KILLSWITCH` fails specifically with AWS error code `AccessDenied`.
 
 ---
 

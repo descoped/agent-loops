@@ -4,13 +4,14 @@
 # zero-dependency runtime/awslambda runner. Works locally with the built-in
 # AWS Lambda Runtime Interface Emulator (RIE) and on AWS Lambda container image
 # deployments. For zip deployments, copy /var/runtime/bootstrap directly.
-FROM golang:1.26-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
 WORKDIR /src
 
 COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+# BuildKit populates TARGETARCH from --platform; defaults to arm64 when unset.
 ARG TARGETARCH=arm64
 ARG TARGET_PKG=./examples/aws_worker
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
