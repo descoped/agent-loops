@@ -14,16 +14,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
-	smithyhttp "github.com/aws/smithy-go/transport/http"
 	agentloops "github.com/descoped/agent-loops"
 )
 
@@ -200,7 +198,7 @@ func (s *StateStore) Load(ctx context.Context, key string) (agentloops.Document,
 		Key:    aws.String(joinPrefix(s.prefix, "state/"+key)),
 	})
 	if err != nil {
-		if isNotFound(err) {
+		if isNoSuchKey(err) {
 			return agentloops.Document{}, agentloops.ErrNotFound
 		}
 		return agentloops.Document{}, fmt.Errorf("s3 load %q: %w", key, err)
@@ -264,7 +262,10 @@ func (s *StateStore) Save(ctx context.Context, doc agentloops.Document) (string,
 }
 
 // KillSwitch polls a single sentinel object in S3/R2. Deploy it under a prefix where
-// the agent runtime IAM role grants s3:GetObject only (never PutObject or DeleteObject).
+// the agent runtime IAM role grants s3:GetObject plus s3:ListBucket scoped with an
+// s3:prefix condition to the sentinel key (never PutObject or DeleteObject), so S3
+// returns 404 NoSuchKey rather than 403 AccessDenied when the sentinel is absent.
+// WithPrefix applies to key (default resolves to <prefix>/control/KILLSWITCH).
 type KillSwitch struct {
 	client       Client
 	bucket       string
@@ -291,7 +292,8 @@ func NewKillSwitch(client Client, bucket, key string, opts ...Option) (*KillSwit
 }
 
 // Check performs a direct GetObject on the sentinel key.
-// 404/NoSuchKey means running; 200 OK means halted; any other error returns a non-nil error
+// Only error code NoSuchKey means running; 200 OK means halted; any other error
+// (including 404 NoSuchBucket, 403 AccessDenied, 5xx, or timeout) returns an error
 // so agentloops.CheckKillSwitch fails closed as halted.
 func (k *KillSwitch) Check(ctx context.Context) (agentloops.KillStatus, error) {
 	if err := ctx.Err(); err != nil {
@@ -305,7 +307,7 @@ func (k *KillSwitch) Check(ctx context.Context) (agentloops.KillStatus, error) {
 		Key:    aws.String(k.key),
 	})
 	if err != nil {
-		if isNotFound(err) {
+		if isNoSuchKey(err) {
 			return agentloops.KillStatus{}, nil
 		}
 		return agentloops.KillStatus{}, fmt.Errorf("s3 kill switch check: %w", err)
@@ -324,10 +326,13 @@ func (k *KillSwitch) Check(ctx context.Context) (agentloops.KillStatus, error) {
 
 // TraceSink buffers JSONL trace events and flushes immutable create-only segment objects
 // on byte/event thresholds and on Close so Spot/serverless preemption preserves prior turns.
+// Each sink instance generates a unique nonce in its segment prefix so resumed attempts
+// sharing the same runID never collide with earlier segments.
 type TraceSink struct {
 	client        Client
 	bucket        string
 	keyPrefix     string
+	nonce         string
 	segmentBytes  int
 	segmentEvents int
 
@@ -352,11 +357,16 @@ func NewTraceSink(client Client, bucket, runID string, opts ...Option) (*TraceSi
 	if err != nil {
 		return nil, err
 	}
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return nil, fmt.Errorf("trace sink nonce: %w", err)
+	}
 	day := cfg.now().UTC().Format("2006/01/02")
 	return &TraceSink{
 		client:        client,
 		bucket:        b,
 		keyPrefix:     joinPrefix(cfg.prefix, "traces/"+day+"/"+runID),
+		nonce:         hex.EncodeToString(rnd[:]),
 		segmentBytes:  cfg.segmentBytes,
 		segmentEvents: cfg.segmentEvents,
 	}, nil
@@ -387,22 +397,25 @@ func (t *TraceSink) Emit(ctx context.Context, event agentloops.TraceEvent) error
 }
 
 // Close flushes any remaining buffered events into a final segment and marks the sink closed.
+// If the final flush fails, the buffered tail is retained and Close remains retryable.
 func (t *TraceSink) Close(ctx context.Context) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.closed {
 		return nil
 	}
-	t.closed = true
-	if t.buf.Len() == 0 {
-		return nil
+	if t.buf.Len() > 0 {
+		if err := t.flushLocked(ctx); err != nil {
+			return err
+		}
 	}
-	return t.flushLocked(ctx)
+	t.closed = true
+	return nil
 }
 
 func (t *TraceSink) flushLocked(ctx context.Context) error {
-	t.part++
-	key := fmt.Sprintf("%s/part-%06d.jsonl", t.keyPrefix, t.part)
+	nextPart := t.part + 1
+	key := fmt.Sprintf("%s/%s-part-%06d.jsonl", t.keyPrefix, t.nonce, nextPart)
 	payload := bytes.Clone(t.buf.Bytes())
 	_, err := t.client.PutObject(ctx, &awss3.PutObjectInput{
 		Bucket:        aws.String(t.bucket),
@@ -415,6 +428,7 @@ func (t *TraceSink) flushLocked(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("s3 flush trace segment %q: %w", key, err)
 	}
+	t.part = nextPart
 	t.buf.Reset()
 	t.events = 0
 	return nil
@@ -479,7 +493,9 @@ func (f *FactStore) Append(ctx context.Context, facts ...agentloops.Fact) error 
 	return nil
 }
 
-// Query lists fact shards in lexical (chronological) order and returns facts matching q.
+// Query lists fact shards in UTF-8 key order (writer-clock UTC timestamp prefix, so
+// cross-host ordering follows each writer's clock) and returns facts matching q.
+// Each query issues one GetObject per shard.
 func (f *FactStore) Query(ctx context.Context, q agentloops.FactQuery) ([]agentloops.Fact, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -503,14 +519,11 @@ func (f *FactStore) Query(ctx context.Context, q agentloops.FactQuery) ([]agentl
 		if err != nil {
 			return nil, fmt.Errorf("s3 list facts: %w", err)
 		}
-		keys := make([]string, 0, len(listOut.Contents))
 		for _, obj := range listOut.Contents {
-			if k := aws.ToString(obj.Key); k != "" {
-				keys = append(keys, k)
+			k := aws.ToString(obj.Key)
+			if k == "" {
+				continue
 			}
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
 			matched, err := f.readShard(ctx, k, q, idSet, q.Limit-len(out))
 			if err != nil {
 				return nil, err
@@ -580,41 +593,24 @@ func matchesFact(f agentloops.Fact, q agentloops.FactQuery, idSet map[string]str
 	return true
 }
 
-func httpStatusCode(err error) int {
-	var respErr *smithyhttp.ResponseError
-	if errors.As(err, &respErr) {
-		return respErr.HTTPStatusCode()
-	}
-	return 0
-}
-
-func isNotFound(err error) bool {
-	if httpStatusCode(err) == http.StatusNotFound {
+func isNoSuchKey(err error) bool {
+	if _, ok := errors.AsType[*types.NoSuchKey](err); ok {
 		return true
 	}
-	var apiErr smithy.APIError
-	if errors.As(err, &apiErr) {
-		return apiErr.ErrorCode() == "NoSuchKey" || apiErr.ErrorCode() == "NotFound"
+	if apiErr, ok := errors.AsType[smithy.APIError](err); ok {
+		return apiErr.ErrorCode() == "NoSuchKey"
 	}
 	return false
 }
 
 func isCASConflict(err error, hadVersion bool) bool {
-	switch httpStatusCode(err) {
-	case http.StatusPreconditionFailed, http.StatusConflict:
+	if hadVersion && isNoSuchKey(err) {
 		return true
-	case http.StatusNotFound:
-		if hadVersion {
-			return true
-		}
 	}
-	var apiErr smithy.APIError
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[smithy.APIError](err); ok {
 		switch apiErr.ErrorCode() {
 		case "PreconditionFailed", "ConditionalRequestConflict":
 			return true
-		case "NoSuchKey":
-			return hadVersion
 		}
 	}
 	return false

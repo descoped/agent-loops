@@ -31,20 +31,25 @@ type fakeObj struct {
 	etag string
 }
 
+type forcedError struct {
+	status int
+	code   string
+}
+
 // fakeS3Server implements path-style S3 REST XML endpoints (GetObject, PutObject with
 // If-None-Match / If-Match, and ListObjectsV2) for offline AWS SDK v2 wire testing.
 type fakeS3Server struct {
 	mu           sync.Mutex
 	objs         map[string]fakeObj
 	seq          int
-	forceStatus  map[string]int // key -> forced HTTP status on next request
+	forceErr     map[string]forcedError // key -> forced HTTP status + S3 error code on next request
 	maxListKeys  int
 	return409Put atomic.Bool
 }
 
 func newFakeS3(t *testing.T) (*fakeS3Server, *awss3.Client) {
 	t.Helper()
-	f := &fakeS3Server{objs: map[string]fakeObj{}, forceStatus: map[string]int{}, maxListKeys: 1000}
+	f := &fakeS3Server{objs: map[string]fakeObj{}, forceErr: map[string]forcedError{}, maxListKeys: 1000}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 
@@ -71,9 +76,9 @@ func (f *fakeS3Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if st, ok := f.forceStatus[key]; ok {
-		delete(f.forceStatus, key)
-		writeS3Error(w, st, "ForcedError", "forced")
+	if fe, ok := f.forceErr[key]; ok {
+		delete(f.forceErr, key)
+		writeS3Error(w, fe.status, fe.code, "forced")
 		return
 	}
 
@@ -215,6 +220,14 @@ func TestStateStoreCAS409AndClaimCheckpoint(t *testing.T) {
 	if _, err := st.Save(ctx, agentloops.Document{Key: "doc/a", Content: []byte("stale"), Version: v1}); !errors.Is(err, agentloops.ErrVersionConflict) {
 		t.Fatalf("stale CAS got %v, want ErrVersionConflict", err)
 	}
+	// 404 NoSuchBucket on CAS Save must NOT masquerade as ErrVersionConflict.
+	fake.mu.Lock()
+	fake.forceErr["agents/prod/state/doc/a"] = forcedError{status: http.StatusNotFound, code: "NoSuchBucket"}
+	fake.mu.Unlock()
+	if _, err := st.Save(ctx, agentloops.Document{Key: "doc/a", Content: []byte("v3"), Version: v2}); err == nil || errors.Is(err, agentloops.ErrVersionConflict) {
+		t.Fatalf("NoSuchBucket on Save must return non-conflict error, got %v", err)
+	}
+
 	doc, err := st.Load(ctx, "doc/a")
 	if err != nil || string(doc.Content) != "v2" || doc.Version != v2 {
 		t.Fatalf("Load doc/a got %+v err=%v", doc, err)
@@ -281,9 +294,16 @@ func TestKillSwitch(t *testing.T) {
 	if st, err := ks.Check(ctx); err != nil || !st.Halted || st.Reason != "kill switch active" {
 		t.Fatalf("default reason got (%+v, %v)", st, err)
 	}
+	// 404 NoSuchBucket MUST fail closed as halted (only NoSuchKey means running).
+	fake.mu.Lock()
+	fake.forceErr["ops/control/KILLSWITCH"] = forcedError{status: http.StatusNotFound, code: "NoSuchBucket"}
+	fake.mu.Unlock()
+	if st, halted := agentloops.CheckKillSwitch(ctx, ks); !halted || !strings.Contains(st.Reason, "kill switch check failed") {
+		t.Fatalf("404 NoSuchBucket must fail closed as halted, got (%+v, %v)", st, halted)
+	}
 	// 403 IAM revoked -> returns error -> CheckKillSwitch fails closed as halted.
 	fake.mu.Lock()
-	fake.forceStatus["ops/control/KILLSWITCH"] = http.StatusForbidden
+	fake.forceErr["ops/control/KILLSWITCH"] = forcedError{status: http.StatusForbidden, code: "AccessDenied"}
 	fake.mu.Unlock()
 	if st, halted := agentloops.CheckKillSwitch(ctx, ks); !halted || !strings.Contains(st.Reason, "kill switch check failed") {
 		t.Fatalf("403 must fail closed as halted, got (%+v, %v)", st, halted)
@@ -311,13 +331,40 @@ func TestTraceSinkSegmentedFlushAndFactStoreShards(t *testing.T) {
 	if err := sink.Emit(ctx, agentloops.TraceEvent{RunID: "run-99", Kind: agentloops.TraceRunEnd}); !errors.Is(err, s3adapter.ErrSinkClosed) {
 		t.Fatalf("Emit after Close got %v, want ErrSinkClosed", err)
 	}
-	// Should have 2 immutable segment objects: part-000001 (2 events) and part-000002 (1 event).
+	// Should have 2 immutable nonce-prefixed trace segments under app/traces/2026/12/21/run-99/.
 	fake.mu.Lock()
-	_, ok1 := fake.objs["app/traces/2026/12/21/run-99/part-000001.jsonl"]
-	_, ok2 := fake.objs["app/traces/2026/12/21/run-99/part-000002.jsonl"]
+	var segs []string
+	for k := range fake.objs {
+		if strings.HasPrefix(k, "app/traces/2026/12/21/run-99/") && strings.HasSuffix(k, ".jsonl") {
+			segs = append(segs, k)
+		}
+	}
 	fake.mu.Unlock()
-	if !ok1 || !ok2 {
-		t.Fatalf("expected 2 trace segments, got ok1=%v ok2=%v", ok1, ok2)
+	if len(segs) != 2 {
+		t.Fatalf("expected 2 trace segments, got %d (%v)", len(segs), segs)
+	}
+
+	// Resumed sink with the same runID uses a distinct nonce and never collides with earlier segments.
+	sink2, err := s3adapter.NewTraceSink(cli, "test-bucket", "run-99", s3adapter.WithPrefix("app"), s3adapter.WithSegmentEvents(2), s3adapter.WithClock(fixedNow))
+	if err != nil {
+		t.Fatalf("NewTraceSink resumed: %v", err)
+	}
+	if err := sink2.Emit(ctx, agentloops.TraceEvent{RunID: "run-99", TurnIndex: 3, Kind: agentloops.TraceRunEnd}); err != nil {
+		t.Fatalf("resumed Emit: %v", err)
+	}
+	if err := sink2.Close(ctx); err != nil {
+		t.Fatalf("resumed Close: %v", err)
+	}
+	fake.mu.Lock()
+	totalSegs := 0
+	for k := range fake.objs {
+		if strings.HasPrefix(k, "app/traces/2026/12/21/run-99/") {
+			totalSegs++
+		}
+	}
+	fake.mu.Unlock()
+	if totalSegs != 3 {
+		t.Fatalf("expected 3 total segments across initial + resumed sinks, got %d", totalSegs)
 	}
 
 	// Sharded FactStore Append + paginated Query filtering.
