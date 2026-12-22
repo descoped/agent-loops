@@ -14,6 +14,7 @@ import (
 	"time"
 
 	agentloops "github.com/descoped/agent-loops"
+	"github.com/descoped/agent-loops/lifecycle"
 	"github.com/descoped/agent-loops/store"
 	llmclient "github.com/descoped/llm-client/go"
 )
@@ -304,17 +305,17 @@ func TestLocalCodeMaintenanceEndToEndOffline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load persisted summary: %v", err)
 	}
-	approvedHash := agentloops.HashArtifact(out.Result.Artifact)
-	if err := agentloops.CheckResume(now.Add(10*time.Minute), out.Checkpoint, doc.Version, approvedHash); err != nil {
+	approvedHash := lifecycle.HashArtifact(out.Result.Artifact)
+	if err := lifecycle.CheckResume(now.Add(10*time.Minute), out.Checkpoint, doc.Version, approvedHash); err != nil {
 		t.Fatalf("CheckResume valid failed: %v", err)
 	}
-	if err := agentloops.CheckResume(now.Add(48*time.Hour), out.Checkpoint, doc.Version, approvedHash); !errors.Is(err, agentloops.ErrCheckpointExpired) {
+	if err := lifecycle.CheckResume(now.Add(48*time.Hour), out.Checkpoint, doc.Version, approvedHash); !errors.Is(err, lifecycle.ErrCheckpointExpired) {
 		t.Fatalf("expected ErrCheckpointExpired, got %v", err)
 	}
-	if err := agentloops.CheckResume(now.Add(10*time.Minute), out.Checkpoint, "drifted-version", approvedHash); !errors.Is(err, agentloops.ErrCheckpointDrift) {
+	if err := lifecycle.CheckResume(now.Add(10*time.Minute), out.Checkpoint, "drifted-version", approvedHash); !errors.Is(err, lifecycle.ErrCheckpointDrift) {
 		t.Fatalf("expected ErrCheckpointDrift, got %v", err)
 	}
-	if err := agentloops.CheckResume(now.Add(10*time.Minute), out.Checkpoint, doc.Version, "tampered-hash"); !errors.Is(err, agentloops.ErrArtifactMismatch) {
+	if err := lifecycle.CheckResume(now.Add(10*time.Minute), out.Checkpoint, doc.Version, "tampered-hash"); !errors.Is(err, lifecycle.ErrArtifactMismatch) {
 		t.Fatalf("expected ErrArtifactMismatch, got %v", err)
 	}
 

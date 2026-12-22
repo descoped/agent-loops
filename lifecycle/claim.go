@@ -1,4 +1,7 @@
-package agentloops
+// Package lifecycle provides host-side run coordination primitives built on top
+// of agentloops.StateStore and agentloops.Artifact: idempotent run claiming
+// (ClaimRun) and human-approval resume validation (ApprovalCheckpoint/CheckResume).
+package lifecycle
 
 import (
 	"context"
@@ -7,8 +10,22 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	agentloops "github.com/descoped/agent-loops"
 )
 
+var (
+	// ErrClaimed is returned by ClaimRun when another active lease holds the key.
+	ErrClaimed = errors.New("run already claimed")
+	// ErrCheckpointExpired is returned by CheckResume after ApprovalCheckpoint.ExpiresAt.
+	ErrCheckpointExpired = errors.New("approval checkpoint expired")
+	// ErrCheckpointDrift is returned by CheckResume when state version changed since checkpointing.
+	ErrCheckpointDrift = errors.New("state version drifted since checkpoint")
+	// ErrArtifactMismatch is returned by CheckResume when the approved artifact hash does not match.
+	ErrArtifactMismatch = errors.New("approved artifact hash mismatch")
+)
+
+// Claim records an acquired CAS lease over "runs/<key>" in a StateStore.
 type Claim struct {
 	Key       string
 	RunID     string
@@ -22,7 +39,7 @@ type claimPayload struct {
 }
 
 // ClaimRun atomically claims "runs/<key>" via StateStore CAS before any LLM work starts.
-func ClaimRun(ctx context.Context, store StateStore, key, runID string, ttl time.Duration, now func() time.Time) (Claim, error) {
+func ClaimRun(ctx context.Context, store agentloops.StateStore, key, runID string, ttl time.Duration, now func() time.Time) (Claim, error) {
 	key, runID = strings.TrimSpace(key), strings.TrimSpace(runID)
 	if store == nil || key == "" || runID == "" || ttl <= 0 {
 		return Claim{}, errors.New("claim requires store, key, run_id, and positive ttl")
@@ -36,11 +53,11 @@ func ClaimRun(ctx context.Context, store StateStore, key, runID string, ttl time
 	if err != nil {
 		return Claim{}, fmt.Errorf("marshal claim: %w", err)
 	}
-	ver, err := store.Save(ctx, Document{Key: stateKey, Content: raw})
+	ver, err := store.Save(ctx, agentloops.Document{Key: stateKey, Content: raw})
 	if err == nil {
 		return Claim{Key: stateKey, RunID: runID, Version: ver, ExpiresAt: expiresAt}, nil
 	}
-	if !errors.Is(err, ErrVersionConflict) {
+	if !errors.Is(err, agentloops.ErrVersionConflict) {
 		return Claim{}, err
 	}
 	existingDoc, err := store.Load(ctx, stateKey)
@@ -54,9 +71,9 @@ func ClaimRun(ctx context.Context, store StateStore, key, runID string, ttl time
 	if now().UTC().Before(existing.ExpiresAt) {
 		return Claim{}, ErrClaimed
 	}
-	ver, err = store.Save(ctx, Document{Key: stateKey, Content: raw, Version: existingDoc.Version})
+	ver, err = store.Save(ctx, agentloops.Document{Key: stateKey, Content: raw, Version: existingDoc.Version})
 	if err != nil {
-		if errors.Is(err, ErrVersionConflict) {
+		if errors.Is(err, agentloops.ErrVersionConflict) {
 			return Claim{}, ErrClaimed
 		}
 		return Claim{}, err

@@ -3,7 +3,6 @@ package agentloops
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,59 +50,6 @@ func (c RouterConfig) EffectiveCheckerRole() string {
 	return cmp.Or(strings.TrimSpace(c.CheckerRole), "checker")
 }
 
-type LoopData struct {
-	Name         string       `json:"name"`
-	Budget       Budget       `json:"budget"`
-	TurnSchedule TurnSchedule `json:"turn_schedule"`
-	StateKeys    []string     `json:"state_keys,omitempty"`
-}
-
-type TurnRule struct {
-	MinTurn         *int                      `json:"min_turn,omitempty"`
-	MaxTurn         *int                      `json:"max_turn,omitempty"`
-	MinRevision     *int                      `json:"min_revision,omitempty"`
-	Phase           TurnPhase                 `json:"phase,omitempty"`
-	ModelOrAlias    string                    `json:"model_or_alias,omitempty"`
-	MaxTokens       uint32                    `json:"max_tokens,omitempty"`
-	ReasoningEffort llmclient.ReasoningEffort `json:"reasoning_effort,omitempty"`
-	PromptCaching   *bool                     `json:"prompt_caching,omitempty"`
-}
-
-type TurnSchedule struct {
-	DefaultRole      string                    `json:"default_role"`
-	DefaultMaxTokens uint32                    `json:"default_max_tokens"`
-	DefaultReasoning llmclient.ReasoningEffort `json:"default_reasoning,omitempty"`
-	PromptCaching    bool                      `json:"prompt_caching,omitempty"`
-	Rules            []TurnRule                `json:"rules,omitempty"`
-}
-
-func (s TurnSchedule) SelectTurn(_ context.Context, tc TurnContext) (TurnTarget, error) {
-	if strings.TrimSpace(s.DefaultRole) == "" {
-		return TurnTarget{}, errors.New("turn_schedule.default_role must not be empty")
-	}
-	t := TurnTarget{
-		ModelOrAlias:    s.DefaultRole,
-		MaxTokens:       s.DefaultMaxTokens,
-		ReasoningEffort: s.DefaultReasoning,
-		PromptCaching:   s.PromptCaching,
-	}
-	for _, r := range s.Rules {
-		if (r.MinTurn != nil && tc.TurnIndex < *r.MinTurn) ||
-			(r.MaxTurn != nil && tc.TurnIndex > *r.MaxTurn) ||
-			(r.MinRevision != nil && tc.Revision < *r.MinRevision) ||
-			(r.Phase != "" && tc.Phase != r.Phase) {
-			continue
-		}
-		t.ModelOrAlias = cmp.Or(r.ModelOrAlias, t.ModelOrAlias)
-		t.MaxTokens = cmp.Or(r.MaxTokens, t.MaxTokens)
-		t.ReasoningEffort = cmp.Or(r.ReasoningEffort, t.ReasoningEffort)
-		if r.PromptCaching != nil {
-			t.PromptCaching = *r.PromptCaching
-		}
-	}
-	return t, nil
-}
-
 func ParseRouterConfig(data []byte) (RouterConfig, error) {
 	return DecodeRouterConfig(bytes.NewReader(data))
 }
@@ -117,22 +63,6 @@ func DecodeRouterConfig(r io.Reader) (RouterConfig, error) {
 		return RouterConfig{}, err
 	}
 	return cfg, nil
-}
-
-func ParseLoopData(data []byte) (LoopData, error) { return DecodeLoopData(bytes.NewReader(data)) }
-
-func DecodeLoopData(r io.Reader) (LoopData, error) {
-	var ld LoopData
-	if err := decodeStrictJSON(r, &ld); err != nil {
-		return LoopData{}, err
-	}
-	if err := validateBudget(ld.Budget); err != nil {
-		return LoopData{}, err
-	}
-	if err := validateTurnSchedule(ld.TurnSchedule); err != nil {
-		return LoopData{}, err
-	}
-	return ld, nil
 }
 
 func decodeStrictJSON(r io.Reader, dst any) error {
@@ -186,25 +116,8 @@ func validateRouterConfig(cfg RouterConfig) error {
 	return nil
 }
 
-func validateTurnSchedule(s TurnSchedule) error {
-	if strings.TrimSpace(s.DefaultRole) == "" {
-		return errors.New("turn_schedule.default_role must not be empty")
-	}
-	if s.DefaultReasoning != "" && !s.DefaultReasoning.IsValid() {
-		return fmt.Errorf("turn_schedule.default_reasoning %q is invalid", s.DefaultReasoning)
-	}
-	for i, r := range s.Rules {
-		if r.ReasoningEffort != "" && !r.ReasoningEffort.IsValid() {
-			return fmt.Errorf("turn_schedule.rules[%d] has invalid reasoning_effort %q", i, r.ReasoningEffort)
-		}
-		if r.MinTurn != nil && r.MaxTurn != nil && *r.MinTurn > *r.MaxTurn {
-			return fmt.Errorf("turn_schedule.rules[%d] min_turn exceeds max_turn", i)
-		}
-	}
-	return nil
-}
-
-func validateBudget(b Budget) error {
+// Validate checks that all budget limits and checker reserves are coherent.
+func (b Budget) Validate() error {
 	if b.MaxTurns < 0 || b.MaxToolCalls < 0 || b.MaxToolOutputBytes < 0 || b.MaxRevisions < 0 ||
 		b.CheckerReserve.Turns < 0 || b.MaxWallClock < 0 || b.ToolTimeout < 0 || b.KillSwitchPoll < 0 {
 		return errors.New("budget limits must not be negative")

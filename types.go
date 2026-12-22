@@ -16,15 +16,11 @@ const (
 )
 
 var (
-	ErrNotFound          = errors.New("not found")
-	ErrVersionConflict   = errors.New("version conflict")
-	ErrClaimed           = errors.New("run already claimed")
-	ErrInterrupted       = errors.New("run interrupted")
-	ErrWallClock         = errors.New("wall-clock budget exceeded")
-	ErrKilled            = errors.New("halted by kill switch")
-	ErrCheckpointExpired = errors.New("approval checkpoint expired")
-	ErrCheckpointDrift   = errors.New("state version drifted since checkpoint")
-	ErrArtifactMismatch  = errors.New("approved artifact hash mismatch")
+	ErrNotFound        = errors.New("not found")
+	ErrVersionConflict = errors.New("version conflict")
+	ErrInterrupted     = errors.New("run interrupted")
+	ErrWallClock       = errors.New("wall-clock budget exceeded")
+	ErrKilled          = errors.New("halted by kill switch")
 )
 
 // StopReason classifies why a loop or verified run terminated.

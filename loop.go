@@ -344,7 +344,7 @@ func prepareLoop(cfg LoopConfig, req RunRequest) (map[string]Tool, *llmclient.Me
 	if strings.TrimSpace(req.RunID) == "" || (cfg.Router == nil) == (cfg.SingleProvider == nil) || cfg.TurnSelector == nil {
 		return nil, nil, nil, errors.New("RunLoop requires run_id, TurnSelector, and exactly one of Router or SingleProvider")
 	}
-	if err := validateBudget(cfg.Budget); err != nil {
+	if err := cfg.Budget.Validate(); err != nil {
 		return nil, nil, nil, err
 	}
 	if cfg.ArtifactSchema != nil && (strings.TrimSpace(cfg.ArtifactSchema.Name) == "" || cfg.ArtifactSchema.Schema == nil) {

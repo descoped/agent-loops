@@ -15,6 +15,7 @@ import (
 	"time"
 
 	agentloops "github.com/descoped/agent-loops"
+	"github.com/descoped/agent-loops/lifecycle"
 	"github.com/descoped/agent-loops/store"
 )
 
@@ -452,11 +453,11 @@ func TestFSStateStoreProcessHelper(t *testing.T) {
 	// Phase 1: Compete on ClaimRun across several shared keys.
 	for i := range 6 {
 		key := fmt.Sprintf("shared-claim-%d", i)
-		_, err := agentloops.ClaimRun(ctx, st, key, worker, time.Minute, time.Now)
+		_, err := lifecycle.ClaimRun(ctx, st, key, worker, time.Minute, time.Now)
 		switch {
 		case err == nil:
 			rep.ClaimedKeys = append(rep.ClaimedKeys, key)
-		case errors.Is(err, agentloops.ErrClaimed):
+		case errors.Is(err, lifecycle.ErrClaimed):
 			// Expected loser.
 		default:
 			rep.ClaimErrors = append(rep.ClaimErrors, fmt.Sprintf("%s: %v", key, err))
