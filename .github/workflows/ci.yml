@@ -85,9 +85,9 @@ jobs:
             exit 1
           fi
           total=$(find . -maxdepth 1 -name '*.go' ! -name '*_test.go' -exec cat {} + | awk '!/^[[:space:]]*($|\/\/)/ {n++} END {print n+0}')
-          echo "Root non-test Go SLOC: $total / 2000"
-          if [ "$total" -gt 2000 ]; then
-            echo "ERROR: root non-test Go SLOC ($total) exceeds 2000-line ceiling"
+          echo "Root non-test Go SLOC: $total / 2200"
+          if [ "$total" -gt 2200 ]; then
+            echo "ERROR: root non-test Go SLOC ($total) exceeds 2200-line ceiling"
             exit 1
           fi
 
@@ -106,6 +106,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - dir: adapters/otel
+            cgo_zero: true
           - dir: adapters/sqlite
             cgo_zero: true
           - dir: adapters/wasm

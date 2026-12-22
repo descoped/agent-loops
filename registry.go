@@ -39,8 +39,7 @@ func (t *typedTool[In, Out]) Execute(ctx context.Context, raw json.RawMessage) (
 	}
 	out, err := t.fn(ctx, in)
 	if err != nil {
-		var domErr ToolDomainError
-		if errors.As(err, &domErr) {
+		if domErr, ok := errors.AsType[ToolDomainError](err); ok {
 			return ToolOutput{Content: domErr.Msg, IsError: true}, nil
 		}
 		return ToolOutput{}, err

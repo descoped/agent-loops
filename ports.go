@@ -48,6 +48,12 @@ type TraceSink interface {
 	Close(ctx context.Context) error
 }
 
+// SpanStarter optionally opens context-propagating orchestration spans around run,
+// revision, turn, tool, and verify boundaries so downstream LLM observers nest cleanly.
+type SpanStarter interface {
+	StartSpan(ctx context.Context, name string, attrs map[string]any) (context.Context, func(err error, attrs map[string]any))
+}
+
 type TurnSelector interface {
 	SelectTurn(ctx context.Context, tc TurnContext) (TurnTarget, error)
 }

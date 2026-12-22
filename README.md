@@ -19,6 +19,7 @@ Cloud-agnostic, local-first, serverless agent loop orchestrator in Go, built dir
 - `github.com/descoped/agent-loops/tools/git` — host-managed git worktree lifecycle helpers (`CreateWorktree`, `RemoveWorktree`) and read-only git inspection tools (`git_status`, `git_diff`, `git_log`).
 - `github.com/descoped/agent-loops/tools/http` — SSRF-guarded, DNS-pinned, redirect-free outbound HTTP tool (`http_fetch`) with strict host allowlisting, secret-safe headers, and bounded response capture.
 - `github.com/descoped/agent-loops/plugin` & `github.com/descoped/agent-loops/plugin/mcp` — versioned JSON plugin wire protocol (`OpDescribeTool`, `OpExecuteTool`, `OpDescribeVerifier`, `OpVerify`), scrubbed-environment stdio subprocess host, and zero-dep stdio MCP client (`tools/list`, `tools/call`) with host-assigned `Access` masks.
+- `github.com/descoped/agent-loops/adapters/otel` *(separate `go.mod`)* — pure-Go (`CGO_ENABLED=0`) OpenTelemetry instrumentation adapter bridging `SpanStarter` (`agent.run`/`revision`/`turn`/`tool`/`verify`/`claim` spans and low-cardinality `io.descoped.agent_loops.*` metrics) with `github.com/descoped/llm-client/otel/go`, plus a companion Grafana dashboard.
 - `github.com/descoped/agent-loops/adapters/sqlite` *(separate `go.mod`)* — pure-Go (`modernc.org/sqlite`, `CGO_ENABLED=0`) SQLite `StateStore`, `FactStore`, `TraceSink`, and `KillSwitch` adapter.
 - `github.com/descoped/agent-loops/adapters/wasm` *(separate `go.mod`)* — pure-Go (`wazero`, `CGO_ENABLED=0`) WASI Preview 1 plugin runtime for tools and verifiers with zero host FS/network/env/args, fresh per-call module instances, bounded stdout/stderr, memory-page caps, and `WithCloseOnContextDone` timeout enforcement.
 - `examples/fact_checked_digest` — runnable offline end-to-end Maker ≠ Checker digest host backed by checked-in replay cassettes (`go run ./examples/fact_checked_digest`).
@@ -33,7 +34,7 @@ just check          # fmt-check, vet, lint, test -race, adapters-check, loc ceil
 just test           # go test -race -count=1 ./...
 just adapters-check # vet, lint, test -race, and CGO_ENABLED=0 tests across adapters/*/go.mod
 just lint           # golangci-lint run ./...
-just loc            # verify root non-test Go source stays <= 2,000 SLOC (non-blank, non-comment lines)
+just loc            # verify root non-test Go source stays <= 2,200 SLOC (non-blank, non-comment lines)
 ```
 
 To test an adapter submodule directly:

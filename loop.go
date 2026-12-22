@@ -32,6 +32,7 @@ type LoopConfig struct {
 	Budget              Budget
 	KillSwitch          KillSwitch
 	TraceSink           TraceSink
+	SpanStarter         SpanStarter
 	TraceRequired       bool
 	Compactor           ContextCompactor
 	AcceptUntrustedExec bool
@@ -49,10 +50,12 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 	}
 	shared, isShared := SharedRunFromContext(ctx)
 	tracker := cmp.Or(shared.Tracker, NewBudgetTracker(cfg.Budget))
-	runID, threadID, sink, ks, isChecker, gctx := cmp.Or(shared.RunID, req.RunID), cmp.Or(shared.ThreadID, req.ThreadID), cmp.Or(shared.TraceSink, cfg.TraceSink), cmp.Or(shared.KillSwitch, cfg.KillSwitch), shared.IsChecker, ctx
+	runID, threadID, sink, spans, ks, isChecker, gctx := cmp.Or(shared.RunID, req.RunID), cmp.Or(shared.ThreadID, req.ThreadID), cmp.Or(shared.TraceSink, cfg.TraceSink), cmp.Or(shared.SpanStarter, cfg.SpanStarter), cmp.Or(shared.KillSwitch, cfg.KillSwitch), shared.IsChecker, ctx
 	var stopGuard func()
+	var endRunSpan func(error, map[string]any)
 	if !isShared {
 		gctx, _, stopGuard = StartGuard(ctx, cfg.Budget, ks)
+		gctx, endRunSpan = startSpan(gctx, spans, "agent.run", map[string]any{"loop": cfg.Name, "run_id": runID})
 	}
 	emit := func(ev TraceEvent) { emitTrace(gctx, sink, runID, threadID, ev) }
 	if !isShared {
@@ -77,6 +80,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		}
 		if !isShared {
 			finishTraceRun(ctx, gctx, sink, runID, threadID, stopGuard, cfg.TraceRequired, &res)
+			endRunSpan(res.Err, runSpanAttrs(cfg.Name, res))
 		}
 	}()
 
@@ -197,149 +201,175 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			ToolChoice: target.ToolChoice, ResponseFormat: target.ResponseFormat, Sampling: target.Sampling, Reasoning: reasoning, PromptCaching: target.PromptCaching, ProviderOptions: maps.Clone(target.ProviderOptions),
 		}
 		emit(TraceEvent{TurnIndex: turn, Kind: TraceTurnStart, Model: route.CanonicalModel, ProviderKind: route.ProviderKind})
-		var chunkCb func(llmclient.StreamingChunk)
-		if target.Stream && cfg.OnChunk != nil {
-			chunkCb = func(c llmclient.StreamingChunk) { cfg.OnChunk(gctx, runID, turn, c) }
-		}
-		var resp *llmclient.LlmResponse
-		used := route
-		if cfg.Router != nil {
-			dsr := shared
-			dsr.RunID, dsr.ThreadID, dsr.TraceSink = runID, threadID, sink
-			resp, used, err = cfg.Router.dispatchCandidates(WithSharedRun(gctx, dsr), candidates, llmReq, turn, target.Stream, chunkCb)
-		} else {
-			resp, _, err = dispatchOne(gctx, cfg.SingleProvider, llmReq, target.Stream, chunkCb)
-		}
-		if err != nil {
-			return fail(stopOrErr(), err)
-		}
-		if activeKind == "" {
-			activeKind, activeProfile = used.ProviderKind, used.ProfileID
-		}
-		ctxWindow = cmp.Or(used.Spec.ContextWindow, ctxWindow)
-		tracker.RecordTurn(resp.Usage)
-		prevConvTokens = resp.Usage.InputTokens + resp.Usage.OutputTokens
-		convMsgs = append(convMsgs, resp.ToAssistantMessage())
-		sysAccounted, accountedMsgs = true, len(convMsgs)
-		lastFinish, lastModel = resp.FinishReason, cmp.Or(strings.TrimSpace(resp.ModelID), used.CanonicalModel)
-		u := tracker.Usage()
-		endEv := TraceEvent{TurnIndex: turn, Kind: TraceTurnEnd, Model: lastModel, ProviderKind: used.ProviderKind, Usage: &u}
-		if resp.UpstreamRoute != nil && resp.UpstreamRoute.SettledCostUSD != nil {
-			endEv.SettledCostUSD = *resp.UpstreamRoute.SettledCostUSD
-		}
-		if fr, ok := resp.FinishReason.(llmclient.FinishReasonFiltered); ok && fr.Reason != nil {
-			endEv.Details = map[string]any{"safety_category": fr.Reason.SafetyCategoryKind()}
-		}
-		emit(endEv)
+		var stopLoop bool
+		func() {
+			turnCtx, endTurnSpan := startSpan(gctx, spans, "agent.turn", map[string]any{
+				"loop": cfg.Name, "turn": turn, "phase": string(phase), "target": target.ModelOrAlias, "is_checker": isChecker, "clamped_max_tokens": clamped,
+			})
+			var turnErr error
+			var turnEndAttrs map[string]any
+			defer func() { endTurnSpan(turnErr, turnEndAttrs) }()
+			setFail := func(r StopReason, err error) { turnErr, stopLoop = err, true; res = fail(r, err) }
 
-		switch fr := resp.FinishReason.(type) {
-		case llmclient.FinishReasonFiltered:
-			return fail(StopError, fmt.Errorf("response filtered: %v", fr.Reason))
-		case llmclient.FinishReasonMaxTokens:
-			if uses := resp.ToolUses(); !finalizing && len(uses) > 0 && !retriedTrunc {
-				retriedTrunc, phase = true, TurnPhaseToolFollowup
-				blocks := make([]llmclient.ToolResultBlock, len(uses))
-				for i, tu := range uses {
-					blocks[i] = llmclient.ToolResultBlock{ToolUseID: tu.ID, Output: "tool call truncated by max_tokens; retry concisely", IsError: true}
-				}
-				msg, mErr := llmclient.ToolResultsMessage(blocks...)
-				if mErr != nil {
-					return fail(StopError, mErr)
-				}
-				convMsgs = append(convMsgs, msg)
-				continue
+			var chunkCb func(llmclient.StreamingChunk)
+			if target.Stream && cfg.OnChunk != nil {
+				chunkCb = func(c llmclient.StreamingChunk) { cfg.OnChunk(turnCtx, runID, turn, c) }
 			}
-			return fail(StopMaxTokens, nil)
-		case llmclient.FinishReasonToolUse:
-			if finalizing && finalizeCoerced {
-				res.StopReason, res.Artifact, res.Err = extractArtifact(resp, cfg.ArtifactSchema, coerceTool)
-				return res
+			var resp *llmclient.LlmResponse
+			used := route
+			if cfg.Router != nil {
+				dsr := shared
+				dsr.RunID, dsr.ThreadID, dsr.TraceSink, dsr.SpanStarter = runID, threadID, sink, spans
+				resp, used, err = cfg.Router.dispatchCandidates(WithSharedRun(turnCtx, dsr), candidates, llmReq, turn, target.Stream, chunkCb)
+			} else {
+				resp, _, err = dispatchOne(turnCtx, cfg.SingleProvider, llmReq, target.Stream, chunkCb)
 			}
-			uses := resp.ToolUses()
-			if len(uses) == 0 {
-				return fail(StopError, errors.New("tool_use finish reason with no tool_use blocks"))
+			if err != nil {
+				setFail(stopOrErr(), err)
+				return
 			}
-			results, errs, turnMediaBlocks := make([]llmclient.ToolResultBlock, 0, len(uses)), 0, 0
-			for _, call := range uses {
-				if r, err, stopped := checkRunLive(gctx, ks, sink, runID, threadID, turn); stopped {
-					return fail(r, err)
+			if activeKind == "" {
+				activeKind, activeProfile = used.ProviderKind, used.ProfileID
+			}
+			ctxWindow = cmp.Or(used.Spec.ContextWindow, ctxWindow)
+			tracker.RecordTurn(resp.Usage)
+			prevConvTokens = resp.Usage.InputTokens + resp.Usage.OutputTokens
+			convMsgs = append(convMsgs, resp.ToAssistantMessage())
+			sysAccounted, accountedMsgs = true, len(convMsgs)
+			lastFinish, lastModel = resp.FinishReason, cmp.Or(strings.TrimSpace(resp.ModelID), used.CanonicalModel)
+			_, isPaused := resp.FinishReason.(llmclient.FinishReasonPaused)
+			turnEndAttrs = map[string]any{"finish_reason": resp.FinishReason.FinishReasonKind(), "paused": isPaused}
+			u := tracker.Usage()
+			endEv := TraceEvent{TurnIndex: turn, Kind: TraceTurnEnd, Model: lastModel, ProviderKind: used.ProviderKind, Usage: &u}
+			if resp.UpstreamRoute != nil && resp.UpstreamRoute.SettledCostUSD != nil {
+				endEv.SettledCostUSD = *resp.UpstreamRoute.SettledCostUSD
+			}
+			if fr, ok := resp.FinishReason.(llmclient.FinishReasonFiltered); ok && fr.Reason != nil {
+				endEv.Details = map[string]any{"safety_category": fr.Reason.SafetyCategoryKind()}
+			}
+			emit(endEv)
+
+			switch fr := resp.FinishReason.(type) {
+			case llmclient.FinishReasonFiltered:
+				setFail(StopError, fmt.Errorf("response filtered: %v", fr.Reason))
+			case llmclient.FinishReasonMaxTokens:
+				if uses := resp.ToolUses(); !finalizing && len(uses) > 0 && !retriedTrunc {
+					retriedTrunc, phase = true, TurnPhaseToolFollowup
+					blocks := make([]llmclient.ToolResultBlock, len(uses))
+					for i, tu := range uses {
+						blocks[i] = llmclient.ToolResultBlock{ToolUseID: tu.ID, Output: "tool call truncated by max_tokens; retry concisely", IsError: true}
+					}
+					msg, mErr := llmclient.ToolResultsMessage(blocks...)
+					if mErr != nil {
+						setFail(StopError, mErr)
+						return
+					}
+					convMsgs = append(convMsgs, msg)
+					return
 				}
-				if coerceTool != "" && call.Name == coerceTool {
+				setFail(StopMaxTokens, nil)
+			case llmclient.FinishReasonToolUse:
+				if finalizing && finalizeCoerced {
 					res.StopReason, res.Artifact, res.Err = extractArtifact(resp, cfg.ArtifactSchema, coerceTool)
-					return res
+					turnErr, stopLoop = res.Err, true
+					return
 				}
-				if !tracker.RecordToolCall() {
-					return fail(StopMaxTurns, errors.New("max tool calls reached"))
+				uses := resp.ToolUses()
+				if len(uses) == 0 {
+					setFail(StopError, errors.New("tool_use finish reason with no tool_use blocks"))
+					return
 				}
-				tool, ok := toolMap[call.Name]
-				if !ok {
-					errs++
-					results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: fmt.Sprintf("unknown tool %q", call.Name), IsError: true})
-					continue
-				}
-				rawIn, mErr := json.RawMessage(`{}`), error(nil)
-				if call.Input != nil {
-					rawIn, mErr = json.Marshal(call.Input)
-				}
-				if mErr != nil {
-					errs++
-					results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: fmt.Sprintf("invalid tool input JSON: %v", mErr), IsError: true})
-					continue
-				}
-				emit(TraceEvent{TurnIndex: turn, Kind: TraceToolStart, ToolName: call.Name})
-				tctx, cancel := gctx, context.CancelFunc(func() {})
-				if timeout := EffectiveToolTimeout(gctx, cfg.Budget); timeout > 0 {
-					tctx, cancel = context.WithTimeout(gctx, timeout)
-				}
-				out, tErr := tool.Execute(tctx, rawIn)
-				toolTimedOut := tErr != nil && gctx.Err() == nil && errors.Is(tctx.Err(), context.DeadlineExceeded)
-				cancel()
-				if tErr != nil {
-					emit(TraceEvent{TurnIndex: turn, Kind: TraceToolEnd, ToolName: call.Name})
-					if toolTimedOut {
-						errs++
-						results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: "tool timed out", IsError: true})
+				results, errs, turnMediaBlocks := make([]llmclient.ToolResultBlock, 0, len(uses)), 0, 0
+				for _, call := range uses {
+					if r, err, stopped := checkRunLive(gctx, ks, sink, runID, threadID, turn); stopped {
+						setFail(r, err)
+						return
+					}
+					if coerceTool != "" && call.Name == coerceTool {
+						res.StopReason, res.Artifact, res.Err = extractArtifact(resp, cfg.ArtifactSchema, coerceTool)
+						turnErr, stopLoop = res.Err, true
+						return
+					}
+					if !tracker.RecordToolCall() {
+						setFail(StopMaxTurns, errors.New("max tool calls reached"))
+						return
+					}
+					tool, ok := toolMap[call.Name]
+					if !ok {
+						errs, results = errs+1, append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: fmt.Sprintf("unknown tool %q", call.Name), IsError: true})
 						continue
 					}
-					return fail(stopOrErr(), fmt.Errorf("tool %q: %w", call.Name, tErr))
+					rawIn, mErr := json.RawMessage(`{}`), error(nil)
+					if call.Input != nil {
+						rawIn, mErr = json.Marshal(call.Input)
+					}
+					if mErr != nil {
+						errs, results = errs+1, append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: fmt.Sprintf("invalid tool input JSON: %v", mErr), IsError: true})
+						continue
+					}
+					emit(TraceEvent{TurnIndex: turn, Kind: TraceToolStart, ToolName: call.Name})
+					toolSpanCtx, endToolSpan := startSpan(turnCtx, spans, "agent.tool", map[string]any{"loop": cfg.Name, "tool": call.Name})
+					tctx, cancel := toolSpanCtx, context.CancelFunc(func() {})
+					if timeout := EffectiveToolTimeout(toolSpanCtx, cfg.Budget); timeout > 0 {
+						tctx, cancel = context.WithTimeout(toolSpanCtx, timeout)
+					}
+					out, tErr := tool.Execute(tctx, rawIn)
+					toolTimedOut := tErr != nil && gctx.Err() == nil && errors.Is(tctx.Err(), context.DeadlineExceeded)
+					cancel()
+					if tErr != nil {
+						emit(TraceEvent{TurnIndex: turn, Kind: TraceToolEnd, ToolName: call.Name})
+						if toolTimedOut {
+							endToolSpan(tErr, map[string]any{"outcome": "timeout"})
+							errs, results = errs+1, append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: "tool timed out", IsError: true})
+							continue
+						}
+						endToolSpan(tErr, map[string]any{"outcome": "fatal"})
+						setFail(stopOrErr(), fmt.Errorf("tool %q: %w", call.Name, tErr))
+						return
+					}
+					acceptedMedia, toolDetails := enforceToolMedia(&out, tracker, &turnMediaBlocks)
+					emit(TraceEvent{TurnIndex: turn, Kind: TraceToolEnd, ToolName: call.Name, Details: toolDetails})
+					outcome := "ok"
+					if out.IsError {
+						errs, outcome = errs+1, "domain_error"
+					}
+					outText := truncateToolOutput(out.Content, cfg.Budget.EffectiveMaxToolOutputBytes())
+					endToolSpan(nil, map[string]any{"outcome": outcome, "output_bytes": len(outText), "truncated": len(out.Content) > len(outText), "media_bytes": toolDetails["media_bytes"]})
+					results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: outText, IsError: out.IsError, Media: acceptedMedia, Data: maps.Clone(out.Data)})
 				}
-				acceptedMedia, toolDetails := enforceToolMedia(&out, tracker, &turnMediaBlocks)
-				emit(TraceEvent{TurnIndex: turn, Kind: TraceToolEnd, ToolName: call.Name, Details: toolDetails})
-				if out.IsError {
-					errs++
+				msg, mErr := llmclient.ToolResultsMessage(results...)
+				if mErr != nil {
+					setFail(StopError, mErr)
+					return
 				}
-				results = append(results, llmclient.ToolResultBlock{ToolUseID: call.ID, Output: truncateToolOutput(out.Content, cfg.Budget.EffectiveMaxToolOutputBytes()), IsError: out.IsError, Media: acceptedMedia, Data: maps.Clone(out.Data)})
+				convMsgs, phase = append(convMsgs, msg), TurnPhaseToolFollowup
+				if errs > 0 {
+					toolErrs += errs
+				} else {
+					toolErrs = 0
+				}
+			case llmclient.FinishReasonPaused:
+			case llmclient.FinishReasonEndTurn, llmclient.FinishReasonStopSequence:
+				if cfg.ArtifactSchema == nil {
+					res.StopReason, res.Artifact, stopLoop = StopCompleted, Artifact{Format: "text", Content: resp.Text()}, true
+					return
+				}
+				if !finalizing {
+					finalizing, phase, convMsgs = true, TurnPhaseFinalize, append(convMsgs, llmclient.UserMessage(finalizeUserPrompt))
+					return
+				}
+				finCoerce := ""
+				if finalizeCoerced {
+					finCoerce = coerceTool
+				}
+				res.StopReason, res.Artifact, res.Err = extractArtifact(resp, cfg.ArtifactSchema, finCoerce)
+				turnErr, stopLoop = res.Err, true
+			default:
+				setFail(StopError, fmt.Errorf("unexpected finish reason %T", resp.FinishReason))
 			}
-			msg, mErr := llmclient.ToolResultsMessage(results...)
-			if mErr != nil {
-				return fail(StopError, mErr)
-			}
-			convMsgs, phase = append(convMsgs, msg), TurnPhaseToolFollowup
-			if errs > 0 {
-				toolErrs += errs
-			} else {
-				toolErrs = 0
-			}
-		case llmclient.FinishReasonPaused:
-			continue
-		case llmclient.FinishReasonEndTurn, llmclient.FinishReasonStopSequence:
-			if cfg.ArtifactSchema == nil {
-				res.StopReason, res.Artifact = StopCompleted, Artifact{Format: "text", Content: resp.Text()}
-				return res
-			}
-			if !finalizing {
-				finalizing, phase = true, TurnPhaseFinalize
-				convMsgs = append(convMsgs, llmclient.UserMessage(finalizeUserPrompt))
-				continue
-			}
-			finCoerce := ""
-			if finalizeCoerced {
-				finCoerce = coerceTool
-			}
-			res.StopReason, res.Artifact, res.Err = extractArtifact(resp, cfg.ArtifactSchema, finCoerce)
+		}()
+		if stopLoop {
 			return res
-		default:
-			return fail(StopError, fmt.Errorf("unexpected finish reason %T", resp.FinishReason))
 		}
 	}
 }
@@ -502,17 +532,6 @@ func stripThinking(msgs []llmclient.Message) []llmclient.Message {
 	return out
 }
 
-func mediaSourceBytes(src llmclient.MediaSource) (int, bool) {
-	switch s := src.(type) {
-	case llmclient.Base64Source:
-		return len(s.Data), true
-	case llmclient.URLSource:
-		return len(s.URL), true
-	default:
-		return 0, false
-	}
-}
-
 func mediaBlocksBytes(blocks []llmclient.MediaBlock) (int, bool) {
 	total := 0
 	for _, b := range blocks {
@@ -525,11 +544,14 @@ func mediaBlocksBytes(blocks []llmclient.MediaBlock) (int, bool) {
 		default:
 			return 0, false
 		}
-		n, ok := mediaSourceBytes(src)
-		if !ok {
+		switch s := src.(type) {
+		case llmclient.Base64Source:
+			total += len(s.Data)
+		case llmclient.URLSource:
+			total += len(s.URL)
+		default:
 			return 0, false
 		}
-		total += n
 	}
 	return total, true
 }
@@ -538,29 +560,26 @@ func enforceToolMedia(out *ToolOutput, tracker *BudgetTracker, turnBlocks *int) 
 	if len(out.Media) == 0 {
 		return nil, nil
 	}
-	budget := tracker.Budget()
+	b := tracker.Budget()
 	mb, ok := mediaBlocksBytes(out.Media)
-	reject := func(msg string) ([]llmclient.MediaBlock, map[string]any) {
-		if msg != "" {
-			out.IsError, out.Content, out.Data = true, msg, nil
-		}
-		return nil, map[string]any{"media_blocks": 0, "media_bytes": 0, "media_rejected": true, "attempted_media_bytes": mb}
-	}
+	msg := ""
 	switch {
 	case out.IsError:
-		return reject("")
+		return nil, map[string]any{"media_blocks": 0, "media_bytes": 0, "media_rejected": true, "attempted_media_bytes": mb}
 	case !ok:
-		return reject("tool media output contains unsupported media block")
-	case *turnBlocks+len(out.Media) > budget.EffectiveMaxMediaBlocksPerTurn():
-		return reject("tool media output exceeded per-turn block limit")
-	case mb > budget.EffectiveMaxToolMediaBytes():
-		return reject("tool media output exceeded byte limit")
+		msg = "tool media output contains unsupported media block"
+	case *turnBlocks+len(out.Media) > b.EffectiveMaxMediaBlocksPerTurn():
+		msg = "tool media output exceeded per-turn block limit"
+	case mb > b.EffectiveMaxToolMediaBytes():
+		msg = "tool media output exceeded byte limit"
 	case !tracker.RecordMedia(mb):
-		return reject("tool media output exceeded run byte limit")
+		msg = "tool media output exceeded run byte limit"
 	default:
 		*turnBlocks += len(out.Media)
 		return slices.Clone(out.Media), map[string]any{"media_blocks": len(out.Media), "media_bytes": mb}
 	}
+	out.IsError, out.Content, out.Data = true, msg, nil
+	return nil, map[string]any{"media_blocks": 0, "media_bytes": 0, "media_rejected": true, "attempted_media_bytes": mb}
 }
 
 func truncateToolOutput(s string, maxBytes int) string {
@@ -607,6 +626,10 @@ func checkRunLive(ctx context.Context, ks KillSwitch, sink TraceSink, runID, thr
 		return StopKillSwitched, fmt.Errorf("%w: %s", ErrKilled, st.Reason), true
 	}
 	return "", nil, false
+}
+
+func runSpanAttrs(loopName string, res RunResult) map[string]any {
+	return map[string]any{"loop": loopName, "stop_reason": string(res.StopReason), "exit_code": res.StopReason.ExitCode(), "unverified": res.Unverified, "trace_dropped": res.TraceDropped, "turns": res.Usage.Turns, "tool_calls": res.Usage.ToolCalls, "revisions": res.Usage.Revisions}
 }
 
 func finishTraceRun(ctx, gctx context.Context, sink TraceSink, runID, threadID string, stopGuard func(), traceRequired bool, res *RunResult) {

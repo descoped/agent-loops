@@ -39,13 +39,14 @@ func RunVerified(ctx context.Context, cfg VerifiedConfig, req RunRequest) (res R
 		return fail(StopError, err)
 	}
 	tracker := NewBudgetTracker(cfg.Maker.Budget)
-	sink, ks := cfg.Maker.TraceSink, cfg.Maker.KillSwitch
+	sink, spans, ks := cfg.Maker.TraceSink, cfg.Maker.SpanStarter, cfg.Maker.KillSwitch
 	gctx, _, stopGuard := StartGuard(ctx, cfg.Maker.Budget, ks)
+	gctx, endRunSpan := startSpan(gctx, spans, "agent.run", map[string]any{"loop": cfg.Maker.Name, "run_id": req.RunID})
 	emit := func(ev TraceEvent) { emitTrace(gctx, sink, req.RunID, req.ThreadID, ev) }
-	sharedCtx := func(isChecker bool, rev int) context.Context {
-		return WithSharedRun(gctx, SharedRun{
+	sharedCtx := func(base context.Context, isChecker bool, rev int) context.Context {
+		return WithSharedRun(base, SharedRun{
 			Tracker: tracker, RunID: req.RunID, ThreadID: req.ThreadID,
-			TraceSink: sink, KillSwitch: ks, IsChecker: isChecker, Revision: rev,
+			TraceSink: sink, SpanStarter: spans, KillSwitch: ks, IsChecker: isChecker, Revision: rev,
 		})
 	}
 	emit(TraceEvent{Kind: TraceRunStart, Message: cfg.Maker.Name})
@@ -55,6 +56,7 @@ func RunVerified(ctx context.Context, cfg VerifiedConfig, req RunRequest) (res R
 			res.TraceDropped = cfg.Maker.Router.TraceDropped()
 		}
 		finishTraceRun(ctx, gctx, sink, req.RunID, req.ThreadID, stopGuard, cfg.Maker.TraceRequired, &res)
+		endRunSpan(res.Err, runSpanAttrs(cfg.Maker.Name, res))
 	}()
 
 	var prevFailed []Verdict
@@ -62,48 +64,64 @@ func RunVerified(ctx context.Context, cfg VerifiedConfig, req RunRequest) (res R
 		if r, err, stopped := checkRunLive(gctx, ks, sink, req.RunID, req.ThreadID, 0); stopped {
 			return fail(r, err)
 		}
-		makerCfg, makerReq := cfg.Maker, req
-		if rev > 0 {
-			if cfg.Revision != nil {
-				makerCfg.TurnSelector = cfg.Revision
-			}
-			// Revisions start a fresh conversation (no prior vendor history or thinking blocks)
-			// and frame prior verification issues as Untrusted user context.
-			makerReq.Messages, makerReq.MessagesProviderKind, makerReq.MessagesProfileID = nil, "", ""
-			makerReq.Prompt.Context = append(slices.Clone(req.Prompt.Context), Untrusted{
-				Source:  "verification-issues/revision-" + strconv.Itoa(rev),
-				Content: formatFailedVerdicts(prevFailed),
-			})
-		}
-		makerRes := RunLoop(sharedCtx(false, rev), makerCfg, makerReq)
-		res.Artifact, res.Messages, res.ProviderKind, res.ProfileID = makerRes.Artifact, makerRes.Messages, makerRes.ProviderKind, makerRes.ProfileID
-		if makerRes.StopReason != StopCompleted {
-			return fail(makerRes.StopReason, makerRes.Err)
-		}
-
-		verifyCtx := sharedCtx(true, rev)
-		res.Verdicts = nil
 		var failed []Verdict
-		for _, v := range cfg.Verifiers {
-			if r, err, stopped := checkRunLive(gctx, ks, sink, req.RunID, req.ThreadID, 0); stopped {
-				return fail(r, err)
+		var stopVerified bool
+		func() {
+			revCtx, endRevSpan := startSpan(gctx, spans, "agent.revision", map[string]any{"loop": cfg.Maker.Name, "revision": rev, "is_retry": rev > 0})
+			var revErr error
+			defer func() { endRevSpan(revErr, nil) }()
+			stopWith := func(r StopReason, err error) { revErr, stopVerified = err, true; res = fail(r, err) }
+
+			makerCfg, makerReq := cfg.Maker, req
+			if rev > 0 {
+				makerCfg.TurnSelector = cmp.Or(cfg.Revision, makerCfg.TurnSelector)
+				// Revisions start a fresh conversation (no prior vendor history or thinking blocks)
+				// and frame prior verification issues as Untrusted user context.
+				makerReq.Messages, makerReq.MessagesProviderKind, makerReq.MessagesProfileID = nil, "", ""
+				makerReq.Prompt.Context = append(slices.Clone(req.Prompt.Context), Untrusted{
+					Source: "verification-issues/revision-" + strconv.Itoa(rev), Content: formatFailedVerdicts(prevFailed),
+				})
 			}
-			emit(TraceEvent{Kind: TraceVerifyStart, Message: v.Name()})
-			verdict, err := v.Verify(verifyCtx, makerRes.Artifact, cfg.Facts)
-			if err != nil {
-				emit(TraceEvent{Kind: TraceVerifyEnd, Message: err.Error(), Details: map[string]any{"verifier": v.Name(), "error": true}})
-				r, unverified := classifyVerifyError(gctx, err)
-				res.Unverified = unverified
-				return fail(r, fmt.Errorf("verifier %q: %w", v.Name(), err))
+			makerRes := RunLoop(sharedCtx(revCtx, false, rev), makerCfg, makerReq)
+			res.Artifact, res.Messages, res.ProviderKind, res.ProfileID = makerRes.Artifact, makerRes.Messages, makerRes.ProviderKind, makerRes.ProfileID
+			if makerRes.StopReason != StopCompleted {
+				stopWith(makerRes.StopReason, makerRes.Err)
+				return
 			}
-			verdict.Verifier = cmp.Or(verdict.Verifier, v.Name())
-			emit(TraceEvent{Kind: TraceVerifyEnd, Message: verdict.Summary, Details: map[string]any{
-				"verifier": verdict.Verifier, "passed": verdict.Passed, "issues": len(verdict.Issues),
-			}})
-			res.Verdicts = append(res.Verdicts, verdict)
-			if !verdict.Passed {
-				failed = append(failed, verdict)
+			verifyCtx := sharedCtx(revCtx, true, rev)
+			res.Verdicts = nil
+			for _, v := range cfg.Verifiers {
+				if r, err, stopped := checkRunLive(gctx, ks, sink, req.RunID, req.ThreadID, 0); stopped {
+					stopWith(r, err)
+					return
+				}
+				emit(TraceEvent{Kind: TraceVerifyStart, Message: v.Name()})
+				vSpanCtx, endVerifySpan := startSpan(verifyCtx, spans, "agent.verify", map[string]any{"loop": cfg.Maker.Name, "verifier": v.Name()})
+				verdict, err := v.Verify(vSpanCtx, makerRes.Artifact, cfg.Facts)
+				if err != nil {
+					outcome := "error"
+					if errors.Is(err, ErrCheckerBudgetExhausted) {
+						outcome = "budget_exhausted"
+					}
+					endVerifySpan(err, map[string]any{"outcome": outcome})
+					emit(TraceEvent{Kind: TraceVerifyEnd, Message: err.Error(), Details: map[string]any{"verifier": v.Name(), "error": true}})
+					r, unverified := classifyVerifyError(gctx, err)
+					res.Unverified = unverified
+					stopWith(r, fmt.Errorf("verifier %q: %w", v.Name(), err))
+					return
+				}
+				verdict.Verifier = cmp.Or(verdict.Verifier, v.Name())
+				vOutcome := "passed"
+				if !verdict.Passed {
+					vOutcome, failed = "failed", append(failed, verdict)
+				}
+				endVerifySpan(nil, map[string]any{"verifier": verdict.Verifier, "passed": verdict.Passed, "issues": len(verdict.Issues), "outcome": vOutcome})
+				emit(TraceEvent{Kind: TraceVerifyEnd, Message: verdict.Summary, Details: map[string]any{"verifier": verdict.Verifier, "passed": verdict.Passed, "issues": len(verdict.Issues)}})
+				res.Verdicts = append(res.Verdicts, verdict)
 			}
+		}()
+		if stopVerified {
+			return res
 		}
 		if len(failed) == 0 {
 			res.StopReason = StopCompleted
@@ -141,9 +159,8 @@ func classifyVerifyError(ctx context.Context, err error) (StopReason, bool) {
 }
 
 func formatFailedVerdicts(verdicts []Verdict) string {
-	raw, err := json.Marshal(verdicts)
-	if err != nil {
-		return "verification failed"
+	if raw, err := json.Marshal(verdicts); err == nil {
+		return string(raw)
 	}
-	return string(raw)
+	return "verification failed"
 }

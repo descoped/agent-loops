@@ -20,7 +20,6 @@ type BudgetTracker struct {
 func NewBudgetTracker(b Budget) *BudgetTracker {
 	return &BudgetTracker{budget: b, startedAt: time.Now()}
 }
-
 func (t *BudgetTracker) Budget() Budget { return t.budget }
 
 func (t *BudgetTracker) Usage() Usage {
@@ -59,7 +58,6 @@ func (t *BudgetTracker) RecordRevision() {
 	t.usage.Revisions++
 }
 
-// RecordMedia records accepted media payload bytes if within EffectiveMaxTotalMediaBytes.
 func (t *BudgetTracker) RecordMedia(bytes int) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -76,13 +74,9 @@ func (t *BudgetTracker) CheckTurn(isChecker bool) (StopReason, bool) {
 	if capTurns, limited := t.turnCapLocked(isChecker); limited && t.usage.Turns >= capTurns {
 		return StopMaxTurns, false
 	}
-	if capTok, limited := t.tokenCapLocked(isChecker); limited && t.usage.TotalTokens() >= capTok {
-		return StopMaxTokens, false
-	}
-	if t.budget.MaxOutputTokens > 0 && t.usage.OutputTokens >= t.budget.MaxOutputTokens {
-		return StopMaxTokens, false
-	}
-	if !isChecker && t.budget.MaxWebSearchRequests > 0 && t.usage.WebSearchRequests >= t.budget.MaxWebSearchRequests {
+	if capTok, limited := t.tokenCapLocked(isChecker); limited && t.usage.TotalTokens() >= capTok ||
+		t.budget.MaxOutputTokens > 0 && t.usage.OutputTokens >= t.budget.MaxOutputTokens ||
+		!isChecker && t.budget.MaxWebSearchRequests > 0 && t.usage.WebSearchRequests >= t.budget.MaxWebSearchRequests {
 		return StopMaxTokens, false
 	}
 	return "", true
@@ -149,8 +143,7 @@ func StopReasonFromContext(ctx context.Context) (StopReason, bool) {
 	if ctx == nil || ctx.Err() == nil {
 		return "", false
 	}
-	cause := context.Cause(ctx)
-	switch {
+	switch cause := context.Cause(ctx); {
 	case errors.Is(cause, ErrKilled):
 		return StopKillSwitched, true
 	case errors.Is(cause, ErrWallClock):
@@ -178,7 +171,6 @@ func StartGuard(ctx context.Context, b Budget, ks KillSwitch) (context.Context, 
 		guardCtx, cancelTimeout = context.WithTimeoutCause(guardCtx, b.MaxWallClock.Std(), ErrWallClock)
 	}
 	guardCtx, cancelCause := context.WithCancelCause(guardCtx)
-
 	var wg sync.WaitGroup
 	stopCh := make(chan struct{})
 	if ks != nil {
@@ -200,7 +192,6 @@ func StartGuard(ctx context.Context, b Budget, ks KillSwitch) (context.Context, 
 			}
 		})
 	}
-
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
@@ -216,8 +207,7 @@ func StartGuard(ctx context.Context, b Budget, ks KillSwitch) (context.Context, 
 func EffectiveToolTimeout(ctx context.Context, b Budget) time.Duration {
 	timeout := b.ToolTimeout.Std()
 	if dl, ok := ctx.Deadline(); ok {
-		rem := max(0, time.Until(dl))
-		if timeout == 0 || rem < timeout {
+		if rem := max(0, time.Until(dl)); timeout == 0 || rem < timeout {
 			return rem
 		}
 	}
@@ -234,13 +224,14 @@ func FlushTrace(ctx context.Context, sink TraceSink) error {
 }
 
 type SharedRun struct {
-	Tracker    *BudgetTracker
-	RunID      string
-	ThreadID   string
-	TraceSink  TraceSink
-	KillSwitch KillSwitch
-	IsChecker  bool
-	Revision   int
+	Tracker     *BudgetTracker
+	RunID       string
+	ThreadID    string
+	TraceSink   TraceSink
+	SpanStarter SpanStarter
+	KillSwitch  KillSwitch
+	IsChecker   bool
+	Revision    int
 }
 
 type sharedRunKey struct{}
@@ -255,4 +246,16 @@ func SharedRunFromContext(ctx context.Context) (SharedRun, bool) {
 	}
 	sr, ok := ctx.Value(sharedRunKey{}).(SharedRun)
 	return sr, ok
+}
+
+func startSpan(ctx context.Context, ss SpanStarter, name string, attrs map[string]any) (context.Context, func(error, map[string]any)) {
+	if ss != nil {
+		if sctx, end := ss.StartSpan(ctx, name, attrs); end != nil {
+			if sctx != nil {
+				return sctx, end
+			}
+			return ctx, end
+		}
+	}
+	return ctx, func(error, map[string]any) {}
 }

@@ -1,0 +1,99 @@
+{
+  "title": "agent-loops + llm-client Overview",
+  "uid": "agent-loops-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "time": { "from": "now-24h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "loop",
+        "label": "Loop",
+        "type": "query",
+        "query": "label_values(io_descoped_agent_loops_runs_total, agent_loop_name)",
+        "includeAll": true,
+        "multi": true,
+        "current": { "text": "All", "value": "$__all" }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Runs by Stop Reason",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "expr": "sum by (agent_stop_reason) (increase(io_descoped_agent_loops_runs_total{agent_loop_name=~\"$loop\"}[$__rate_interval]))",
+          "legendFormat": "{{agent_stop_reason}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Run Duration p95 (s)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, agent_loop_name) (rate(io_descoped_agent_loops_run_duration_seconds_bucket{agent_loop_name=~\"$loop\"}[$__rate_interval])))",
+          "legendFormat": "{{agent_loop_name}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Verifier Outcomes",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "expr": "sum by (agent_verifier_name, agent_verifier_outcome) (increase(io_descoped_agent_loops_verify_runs_total{agent_loop_name=~\"$loop\"}[$__rate_interval]))",
+          "legendFormat": "{{agent_verifier_name}} ({{agent_verifier_outcome}})"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Router Fallbacks by Reason",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "expr": "sum by (from_profile, to_profile, error_type, rate_limit_reason) (increase(io_descoped_agent_loops_route_fallbacks_total{agent_loop_name=~\"$loop\"}[$__rate_interval]))",
+          "legendFormat": "{{from_profile}}->{{to_profile}} {{error_type}}/{{rate_limit_reason}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Tool Duration p95 (s)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, agent_tool_name) (rate(io_descoped_agent_loops_tool_duration_seconds_bucket{agent_loop_name=~\"$loop\"}[$__rate_interval])))",
+          "legendFormat": "{{agent_tool_name}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "LLM Tokens (from llm-client/otel/go)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "targets": [
+        {
+          "expr": "sum by (gen_ai_request_model) (increase(gen_ai_client_inference_usage_input_tokens_total[$__rate_interval]))",
+          "legendFormat": "in {{gen_ai_request_model}}"
+        },
+        {
+          "expr": "sum by (gen_ai_request_model) (increase(gen_ai_client_inference_usage_output_tokens_total[$__rate_interval]))",
+          "legendFormat": "out {{gen_ai_request_model}}"
+        }
+      ]
+    }
+  ]
+}
