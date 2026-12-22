@@ -214,7 +214,14 @@ func TestReconcileRouterUnsupportedAndErrors(t *testing.T) {
 
 	replay := llmclient.NewReplayProvider(llmclient.ProviderKindOpenAI, llmclient.LlmCassette{})
 
-	// Unsupported profiles (Gemini Vertex gcp_adc + ReplayProvider) keep Report.OK() == true.
+	gemVertex, err := llmclient.GeminiVertex("demo-project", "us-central1", "test-gcp-adc-token")
+	if err != nil {
+		t.Fatalf("GeminiVertex: %v", err)
+	}
+	defer func() { _ = gemVertex.Close() }()
+
+	// Unsupported profiles (real Gemini Vertex gcp_adc + real ReplayProvider) keep Report.OK() == true
+	// and pin upstream ListModels error classification against llm-client.
 	okRouter, err := agentloops.NewRouterFromProviders(agentloops.RouterConfig{
 		Profiles: []*llmclient.ProviderProfile{pGem, pReplay},
 		Catalog:  catalog,
@@ -223,13 +230,7 @@ func TestReconcileRouterUnsupportedAndErrors(t *testing.T) {
 			"checker": {Target: "gpt-5", MaxTokens: 512},
 		},
 	}, map[string]llmclient.LlmProvider{
-		"gem-vertex": &stubProvider{
-			name:     "gemini",
-			kind:     llmclient.ProviderKindGemini,
-			authMode: llmclient.AuthModeGCPADC,
-			caps:     llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion),
-			listErr:  llmclient.NewConfigurationError("ListModels is not supported for Gemini Vertex (gcp_adc)"),
-		},
+		"gem-vertex": gemVertex,
 		"replay-oai": replay,
 	}, nil, "")
 	if err != nil {

@@ -302,7 +302,7 @@ func (f *fetcher) buildHTTPClient() *http.Client {
 			if err := f.validateURL(req.URL); err != nil {
 				return &blockedError{msg: fmt.Sprintf("blocked redirect target: %s", err.Error())}
 			}
-			if len(via) > 0 && !sameOrigin(via[len(via)-1].URL, req.URL) {
+			if len(via) > 0 && !allSameOrigin(via, req.URL) {
 				stripSensitiveRedirectHeaders(req)
 			}
 			return nil
@@ -519,6 +519,19 @@ func (f *fetcher) applyInjectedHeaders(ctx context.Context, req *http.Request, p
 		injected = append(injected, ck)
 	}
 	return req.WithContext(context.WithValue(req.Context(), injectedHeadersContextKey{}, injected)), nil
+}
+
+func allSameOrigin(via []*http.Request, target *url.URL) bool {
+	if len(via) == 0 {
+		return true
+	}
+	origin := via[0].URL
+	for _, prev := range via[1:] {
+		if !sameOrigin(origin, prev.URL) {
+			return false
+		}
+	}
+	return sameOrigin(origin, target)
 }
 
 func sameOrigin(a, b *url.URL) bool {

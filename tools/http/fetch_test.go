@@ -480,16 +480,34 @@ func TestHeaderProviderInjectionValidationAndRedirectStripping(t *testing.T) {
 	const secretToken = "ghp_super_secret_token_value"
 
 	var targetAuth, targetCustom, targetHostSeen string
+	var targetFinalAuth, targetFinalCustom string
+	var targetFinalReached bool
 	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		targetAuth = r.Header.Get("Authorization")
-		targetCustom = r.Header.Get("X-Custom-Token")
-		targetHostSeen = r.Host
-		w.Header().Set("Content-Type", "text/plain")
-		_, _ = w.Write([]byte("target ok"))
+		switch r.URL.Path {
+		case "/hop":
+			targetAuth = r.Header.Get("Authorization")
+			targetCustom = r.Header.Get("X-Custom-Token")
+			http.Redirect(w, r, "/final", http.StatusFound)
+		case "/final":
+			targetFinalReached = true
+			targetFinalAuth = r.Header.Get("Authorization")
+			targetFinalCustom = r.Header.Get("X-Custom-Token")
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("target final ok"))
+		default:
+			targetAuth = r.Header.Get("Authorization")
+			targetCustom = r.Header.Get("X-Custom-Token")
+			targetHostSeen = r.Host
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("target ok"))
+		}
 	}))
 	defer targetSrv.Close()
 
+	var bounceSrv *httptest.Server
 	var sameOriginAuth, sameOriginCustom string
+	var bounceBackAuth, bounceBackCustom string
+	var bounceBackReached bool
 	originSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/auth":
@@ -507,21 +525,36 @@ func TestHeaderProviderInjectionValidationAndRedirectStripping(t *testing.T) {
 			_, _ = w.Write([]byte("same ok"))
 		case "/redir-cross":
 			http.Redirect(w, r, targetSrv.URL+"/landed", http.StatusFound)
+		case "/redir-cross-chain":
+			http.Redirect(w, r, targetSrv.URL+"/hop", http.StatusFound)
+		case "/redir-bounce":
+			http.Redirect(w, r, bounceSrv.URL+"/back", http.StatusFound)
+		case "/bounce-target":
+			bounceBackReached = true
+			bounceBackAuth = r.Header.Get("Authorization")
+			bounceBackCustom = r.Header.Get("X-Custom-Token")
+			_, _ = w.Write([]byte("bounced"))
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer originSrv.Close()
 
+	bounceSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, originSrv.URL+"/bounce-target", http.StatusFound)
+	}))
+	defer bounceSrv.Close()
+
 	originURL, _ := url.Parse(originSrv.URL)
 	targetURL, _ := url.Parse(targetSrv.URL)
+	bounceURL, _ := url.Parse(bounceSrv.URL)
 
 	var seenHosts []string
 	tool, err := NewFetchTool(
 		WithAllowHTTPForTesting(true),
 		WithAllowLoopbackForTesting(true),
-		WithMaxRedirects(2),
-		WithAllowedHosts(originURL.Host, targetURL.Host),
+		WithMaxRedirects(3),
+		WithAllowedHosts(originURL.Host, targetURL.Host, bounceURL.Host),
 		WithHeaderProvider(func(_ context.Context, host string) (http.Header, error) {
 			seenHosts = append(seenHosts, host)
 			return http.Header{
@@ -569,6 +602,34 @@ func TestHeaderProviderInjectionValidationAndRedirectStripping(t *testing.T) {
 	}
 	if targetAuth != "" || targetCustom != "" {
 		t.Fatalf("cross-origin redirect leaked headers: auth=%q custom=%q", targetAuth, targetCustom)
+	}
+
+	// Two-hop cross-origin redirect chain (A -> B/hop -> B/final) MUST strip all
+	// injected headers on B/final too (even though net/http re-copies A's headers).
+	rawChain, _ := json.Marshal(map[string]any{"url": originSrv.URL + "/redir-cross-chain"})
+	out, err = tool.Execute(context.Background(), rawChain)
+	if err != nil || out.IsError {
+		t.Fatalf("GET /redir-cross-chain failed: out=%+v err=%v", out, err)
+	}
+	if !targetFinalReached {
+		t.Fatal("expected two-hop chain to reach targetSrv /final")
+	}
+	if targetFinalAuth != "" || targetFinalCustom != "" {
+		t.Fatalf("two-hop cross-origin chain leaked headers at B/final: auth=%q custom=%q", targetFinalAuth, targetFinalCustom)
+	}
+
+	// Two-hop cross-origin bounce (A -> B -> A) MUST NOT re-attach A's injected
+	// headers after passing through an untrusted intermediate origin B.
+	rawBounce, _ := json.Marshal(map[string]any{"url": originSrv.URL + "/redir-bounce"})
+	out, err = tool.Execute(context.Background(), rawBounce)
+	if err != nil || out.IsError {
+		t.Fatalf("GET /redir-bounce failed: out=%+v err=%v", out, err)
+	}
+	if !bounceBackReached {
+		t.Fatal("expected A -> B -> A bounce redirect to reach originSrv /bounce-target")
+	}
+	if bounceBackAuth != "" || bounceBackCustom != "" {
+		t.Fatalf("cross-origin A -> B -> A bounce leaked headers: auth=%q custom=%q", bounceBackAuth, bounceBackCustom)
 	}
 
 	// Provider attempting to override Host header fails closed.

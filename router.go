@@ -234,6 +234,9 @@ func (r *Router) Catalog() []llmclient.ModelSpec {
 }
 
 // Provider returns the LlmProvider bound to profileID, if configured.
+// Intended for read-only introspection (such as health.ReconcileRouter); calling
+// Dispatch directly on the returned provider bypasses Router failover, budgets,
+// kill switch, and trace attribution.
 func (r *Router) Provider(profileID string) (llmclient.LlmProvider, bool) {
 	p, ok := r.providers[profileID]
 	return p, ok
