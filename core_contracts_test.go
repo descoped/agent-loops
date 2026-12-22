@@ -140,7 +140,7 @@ func TestPromptTrustedAndDeterministicUntrusted(t *testing.T) {
 	}
 }
 
-func TestConfigStrictDecodingAndTurnSchedule(t *testing.T) {
+func TestConfigStrictDecoding(t *testing.T) {
 	validRouter := `{
 		"profiles": [
 			{"id": "anth", "kind": "anthropic"},
@@ -182,35 +182,6 @@ func TestConfigStrictDecodingAndTurnSchedule(t *testing.T) {
 		t.Fatal("expected error on trailing JSON token")
 	}
 
-	validLoop := `{
-		"name": "digest",
-		"budget": {
-			"max_turns": 6,
-			"max_total_tokens": 20000,
-			"max_wall_clock": "2m",
-			"checker_reserve": {"tokens": 4000, "turns": 2}
-		},
-		"turn_schedule": {
-			"default_role": "maker",
-			"default_max_tokens": 1024,
-			"rules": [
-				{"min_revision": 1, "model_or_alias": "strong", "max_tokens": 2048}
-			]
-		}
-	}`
-	ld, err := agentloops.ParseLoopData([]byte(validLoop))
-	if err != nil {
-		t.Fatalf("ParseLoopData: %v", err)
-	}
-	t0, err := ld.TurnSchedule.SelectTurn(context.Background(), agentloops.TurnContext{TurnIndex: 0, Revision: 0})
-	if err != nil || t0.ModelOrAlias != "maker" || t0.MaxTokens != 1024 {
-		t.Fatalf("unexpected turn 0 target: %+v err=%v", t0, err)
-	}
-	tRev, err := ld.TurnSchedule.SelectTurn(context.Background(), agentloops.TurnContext{TurnIndex: 0, Revision: 1})
-	if err != nil || tRev.ModelOrAlias != "strong" || tRev.MaxTokens != 2048 {
-		t.Fatalf("unexpected revision target: %+v err=%v", tRev, err)
-	}
-
 	// Empty fallback entry rejected.
 	badFallback := `{
 		"profiles": [{"id": "anth", "kind": "anthropic"}],
@@ -222,16 +193,9 @@ func TestConfigStrictDecodingAndTurnSchedule(t *testing.T) {
 	}
 
 	// Invalid CheckerReserve >= MaxTotalTokens.
-	badReserve := `{"name":"x","budget":{"max_turns":2,"max_total_tokens":100,"checker_reserve":{"tokens":100}},"turn_schedule":{"default_role":"maker"}}`
-	if _, err := agentloops.ParseLoopData([]byte(badReserve)); err == nil {
+	badBudget := agentloops.Budget{MaxTurns: 2, MaxTotalTokens: 100, CheckerReserve: agentloops.Reserve{Tokens: 100}}
+	if err := badBudget.Validate(); err == nil {
 		t.Fatal("expected error when checker_reserve.tokens >= max_total_tokens")
-	}
-	// Empty default_role and invalid reasoning_effort rejected at decode time.
-	if _, err := agentloops.ParseLoopData([]byte(`{"name":"x","budget":{"max_turns":2},"turn_schedule":{"default_role":""}}`)); err == nil {
-		t.Fatal("expected error when turn_schedule.default_role is empty")
-	}
-	if _, err := agentloops.ParseLoopData([]byte(`{"name":"x","budget":{"max_turns":2},"turn_schedule":{"default_role":"maker","rules":[{"reasoning_effort":"bogus"}]}}`)); err == nil {
-		t.Fatal("expected error on invalid rule reasoning_effort at decode time")
 	}
 }
 
@@ -378,89 +342,6 @@ func TestGuardsCausesWatcherAndFlush(t *testing.T) {
 	<-wctx.Done()
 	if reason, ok := agentloops.StopReasonFromContext(wctx); !ok || reason != agentloops.StopTimeout {
 		t.Fatalf("wall clock stop got (%q, %v), want StopTimeout", reason, ok)
-	}
-}
-
-type memStore struct {
-	mu   sync.Mutex
-	docs map[string]agentloops.Document
-	seq  int
-}
-
-func newMemStore() *memStore { return &memStore{docs: map[string]agentloops.Document{}} }
-
-func (m *memStore) Load(_ context.Context, key string) (agentloops.Document, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	d, ok := m.docs[key]
-	if !ok {
-		return agentloops.Document{}, agentloops.ErrNotFound
-	}
-	return d, nil
-}
-
-func (m *memStore) Save(_ context.Context, doc agentloops.Document) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	cur, exists := m.docs[doc.Key]
-	if doc.Version == "" && exists {
-		return "", agentloops.ErrVersionConflict
-	}
-	if doc.Version != "" && (!exists || cur.Version != doc.Version) {
-		return "", agentloops.ErrVersionConflict
-	}
-	m.seq++
-	ver := "v" + string(rune('0'+m.seq))
-	doc.Version = ver
-	m.docs[doc.Key] = doc
-	return ver, nil
-}
-
-func TestClaimRunAndCheckpoint(t *testing.T) {
-	st := newMemStore()
-	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
-	clock := func() time.Time { return now }
-
-	c1, err := agentloops.ClaimRun(context.Background(), st, "weekly-digest", "run-1", time.Minute, clock)
-	if err != nil || c1.RunID != "run-1" {
-		t.Fatalf("initial ClaimRun failed: %+v err=%v", c1, err)
-	}
-	if _, err := agentloops.ClaimRun(context.Background(), st, "weekly-digest", "run-2", time.Minute, clock); !errors.Is(err, agentloops.ErrClaimed) {
-		t.Fatalf("expected ErrClaimed for active lease, got %v", err)
-	}
-	// Advance clock past TTL -> takeover succeeds.
-	now = now.Add(2 * time.Minute)
-	c2, err := agentloops.ClaimRun(context.Background(), st, "weekly-digest", "run-2", time.Minute, clock)
-	if err != nil || c2.RunID != "run-2" {
-		t.Fatalf("expired takeover failed: %+v err=%v", c2, err)
-	}
-
-	art := agentloops.Artifact{Format: "markdown", Content: "# Digest", Citations: []string{"sha-1"}}
-	h := agentloops.HashArtifact(art)
-	cp := agentloops.ApprovalCheckpoint{
-		RunID:        "run-2",
-		ArtifactHash: h,
-		StateKey:     "state.md",
-		StateVersion: "v1",
-		CreatedAt:    now,
-		ExpiresAt:    now.Add(time.Hour),
-	}
-	if err := agentloops.CheckResume(now.Add(10*time.Minute), cp, "v1", h); err != nil {
-		t.Fatalf("CheckResume valid failed: %v", err)
-	}
-	if err := agentloops.CheckResume(now.Add(2*time.Hour), cp, "v1", h); !errors.Is(err, agentloops.ErrCheckpointExpired) {
-		t.Fatalf("expected ErrCheckpointExpired, got %v", err)
-	}
-	if err := agentloops.CheckResume(now.Add(10*time.Minute), cp, "v2", h); !errors.Is(err, agentloops.ErrCheckpointDrift) {
-		t.Fatalf("expected ErrCheckpointDrift, got %v", err)
-	}
-	if err := agentloops.CheckResume(now.Add(10*time.Minute), cp, "v1", "wrong"); !errors.Is(err, agentloops.ErrArtifactMismatch) {
-		t.Fatalf("expected ErrArtifactMismatch, got %v", err)
-	}
-	cpNoExp := cp
-	cpNoExp.ExpiresAt = time.Time{}
-	if err := agentloops.CheckResume(now, cpNoExp, "v1", h); err == nil {
-		t.Fatal("expected error when checkpoint has zero ExpiresAt")
 	}
 }
 

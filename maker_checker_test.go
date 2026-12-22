@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	agentloops "github.com/descoped/agent-loops"
+	"github.com/descoped/agent-loops/schedule"
 	"github.com/descoped/agent-loops/store"
 	"github.com/descoped/agent-loops/verify"
 	llmclient "github.com/descoped/llm-client/go"
@@ -356,7 +357,7 @@ func TestRunVerifiedPreservesRevisionInTurnSchedule(t *testing.T) {
 	facts := store.NewMemoryFactStore()
 	_ = facts.Append(context.Background(), agentloops.Fact{ID: "f-1", Subject: "a", Predicate: "b", Object: "c", Source: "s"})
 
-	var loopData agentloops.LoopData
+	var loopData schedule.LoopData
 	rawLoop := `{
 		"name": "sched-rev",
 		"budget": {"max_turns": 8, "max_total_tokens": 10000, "max_revisions": 1},
@@ -366,7 +367,7 @@ func TestRunVerifiedPreservesRevisionInTurnSchedule(t *testing.T) {
 			"rules": [{"min_revision": 1, "model_or_alias": "revision", "max_tokens": 128}]
 		}
 	}`
-	loopData, err := agentloops.ParseLoopData([]byte(rawLoop))
+	loopData, err := schedule.ParseLoopData([]byte(rawLoop))
 	if err != nil {
 		t.Fatalf("ParseLoopData: %v", err)
 	}

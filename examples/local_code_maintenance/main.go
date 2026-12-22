@@ -17,6 +17,7 @@ import (
 	"time"
 
 	agentloops "github.com/descoped/agent-loops"
+	"github.com/descoped/agent-loops/lifecycle"
 	"github.com/descoped/agent-loops/store"
 	gittools "github.com/descoped/agent-loops/tools/git"
 	"github.com/descoped/agent-loops/tools/workspace"
@@ -102,7 +103,7 @@ type maintenanceOptions struct {
 
 type maintenanceOutcome struct {
 	Result      agentloops.RunResult
-	Checkpoint  agentloops.ApprovalCheckpoint
+	Checkpoint  lifecycle.ApprovalCheckpoint
 	StateKey    string
 	TracePath   string
 	WorktreeDir string
@@ -299,8 +300,8 @@ func runMaintenance(ctx context.Context, opts maintenanceOptions) (maintenanceOu
 	if err != nil {
 		return maintenanceOutcome{}, noopCleanup, fmt.Errorf("state store: %w", err)
 	}
-	if _, err := agentloops.ClaimRun(ctx, stateStore, opts.IdempotencyKey, opts.RunID, time.Hour, opts.Now); err != nil {
-		if errors.Is(err, agentloops.ErrClaimed) {
+	if _, err := lifecycle.ClaimRun(ctx, stateStore, opts.IdempotencyKey, opts.RunID, time.Hour, opts.Now); err != nil {
+		if errors.Is(err, lifecycle.ErrClaimed) {
 			return maintenanceOutcome{
 				Result: agentloops.RunResult{RunID: opts.RunID, StopReason: agentloops.StopShortCircuited},
 			}, noopCleanup, nil
@@ -475,10 +476,10 @@ func runMaintenance(ctx context.Context, opts maintenanceOptions) (maintenanceOu
 			fmt.Errorf("save maintenance summary: %w", err)
 	}
 	ts := opts.Now().UTC()
-	cp := agentloops.ApprovalCheckpoint{
+	cp := lifecycle.ApprovalCheckpoint{
 		RunID:          opts.RunID,
 		IdempotencyKey: opts.IdempotencyKey,
-		ArtifactHash:   agentloops.HashArtifact(res.Artifact),
+		ArtifactHash:   lifecycle.HashArtifact(res.Artifact),
 		StateKey:       stateKey,
 		StateVersion:   ver,
 		CreatedAt:      ts,

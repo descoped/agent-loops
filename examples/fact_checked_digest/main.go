@@ -12,6 +12,7 @@ import (
 	"time"
 
 	agentloops "github.com/descoped/agent-loops"
+	"github.com/descoped/agent-loops/lifecycle"
 	"github.com/descoped/agent-loops/store"
 	"github.com/descoped/agent-loops/tools/workspace"
 	"github.com/descoped/agent-loops/verify"
@@ -62,7 +63,7 @@ const routerConfigJSON = `{
 
 type digestOutcome struct {
 	Result     agentloops.RunResult
-	Checkpoint agentloops.ApprovalCheckpoint
+	Checkpoint lifecycle.ApprovalCheckpoint
 	StateKey   string
 	TracePath  string
 }
@@ -128,8 +129,8 @@ func runDigest(
 	if err != nil {
 		return digestOutcome{}, fmt.Errorf("state store: %w", err)
 	}
-	if _, err := agentloops.ClaimRun(ctx, stateStore, idempotencyKey, runID, time.Hour, now); err != nil {
-		if errors.Is(err, agentloops.ErrClaimed) {
+	if _, err := lifecycle.ClaimRun(ctx, stateStore, idempotencyKey, runID, time.Hour, now); err != nil {
+		if errors.Is(err, lifecycle.ErrClaimed) {
 			return digestOutcome{
 				Result: agentloops.RunResult{RunID: runID, StopReason: agentloops.StopShortCircuited},
 			}, nil
@@ -259,10 +260,10 @@ func runDigest(
 		return digestOutcome{Result: res, TracePath: tracePath}, fmt.Errorf("save draft state: %w", err)
 	}
 	ts := now().UTC()
-	cp := agentloops.ApprovalCheckpoint{
+	cp := lifecycle.ApprovalCheckpoint{
 		RunID:          runID,
 		IdempotencyKey: idempotencyKey,
-		ArtifactHash:   agentloops.HashArtifact(res.Artifact),
+		ArtifactHash:   lifecycle.HashArtifact(res.Artifact),
 		StateKey:       stateKey,
 		StateVersion:   ver,
 		CreatedAt:      ts,

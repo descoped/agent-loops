@@ -1,9 +1,10 @@
 // Package sqlite provides a pure-Go SQLite implementation of the agentloops
-// StateStore, FactStore, and TraceSink ports backed by modernc.org/sqlite.
+// StateStore, FactStore, TraceSink, and KillSwitch ports backed by modernc.org/sqlite.
 package sqlite
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -39,6 +40,7 @@ var (
 var (
 	_ agentloops.StateStore = (*Store)(nil)
 	_ agentloops.FactStore  = (*Store)(nil)
+	_ agentloops.KillSwitch = (*Store)(nil)
 	_ agentloops.TraceSink  = (*TraceSink)(nil)
 )
 
@@ -47,6 +49,13 @@ CREATE TABLE IF NOT EXISTS state_docs (
 	key TEXT PRIMARY KEY,
 	content BLOB NOT NULL,
 	version TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS kill_switch (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	halted INTEGER NOT NULL,
+	reason TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
 
@@ -252,6 +261,69 @@ func (s *Store) StateStore() agentloops.StateStore { return s }
 
 // FactStore returns this Store as an agentloops.FactStore.
 func (s *Store) FactStore() agentloops.FactStore { return s }
+
+// KillSwitch returns this Store as an agentloops.KillSwitch.
+func (s *Store) KillSwitch() agentloops.KillSwitch { return s }
+
+// SetKillSwitch persists the single-row kill-switch state atomically.
+func (s *Store) SetKillSwitch(ctx context.Context, halted bool, reason string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return ErrStoreClosed
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	flag := 0
+	if halted {
+		flag = 1
+	}
+	updatedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		_, err := conn.ExecContext(
+			ctx,
+			`INSERT INTO kill_switch (id, halted, reason, updated_at) VALUES (1, ?, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET halted = excluded.halted, reason = excluded.reason, updated_at = excluded.updated_at`,
+			flag, strings.TrimSpace(reason), updatedAt,
+		)
+		return err
+	})
+}
+
+// Check reads the kill-switch row. Absent row means not halted; any read or
+// closed-store error returns a non-nil error so callers fail closed as halted.
+func (s *Store) Check(ctx context.Context) (agentloops.KillStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return agentloops.KillStatus{}, err
+	}
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return agentloops.KillStatus{}, ErrStoreClosed
+	}
+	var halted int
+	var reason string
+	err := s.db.QueryRowContext(ctx, "SELECT halted, reason FROM kill_switch WHERE id = 1").Scan(&halted, &reason)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return agentloops.KillStatus{}, nil
+		}
+		return agentloops.KillStatus{}, fmt.Errorf("check kill switch: %w", err)
+	}
+	if halted == 0 {
+		return agentloops.KillStatus{}, nil
+	}
+	return agentloops.KillStatus{
+		Halted: true,
+		Reason: cmp.Or(strings.TrimSpace(reason), "kill switch active"),
+	}, nil
+}
 
 // TraceSink returns a new per-run agentloops.TraceSink backed by this Store.
 // Calling Close on the returned sink closes only that handle and leaves Store open.

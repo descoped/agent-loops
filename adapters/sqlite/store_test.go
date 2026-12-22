@@ -14,6 +14,7 @@ import (
 
 	agentloops "github.com/descoped/agent-loops"
 	"github.com/descoped/agent-loops/adapters/sqlite"
+	"github.com/descoped/agent-loops/lifecycle"
 )
 
 type storeFactory struct {
@@ -159,19 +160,19 @@ func TestClaimRunLifecycle(t *testing.T) {
 			curTime := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 			now := func() time.Time { return curTime }
 
-			claim1, err := agentloops.ClaimRun(ctx, st, "daily-digest", "run-1", time.Minute, now)
+			claim1, err := lifecycle.ClaimRun(ctx, st, "daily-digest", "run-1", time.Minute, now)
 			if err != nil || claim1.RunID != "run-1" || claim1.Version == "" {
 				t.Fatalf("initial ClaimRun failed: %+v err=%v", claim1, err)
 			}
 
 			// Active claim must reject a competing claimant.
-			if _, err := agentloops.ClaimRun(ctx, st, "daily-digest", "run-2", time.Minute, now); !errors.Is(err, agentloops.ErrClaimed) {
+			if _, err := lifecycle.ClaimRun(ctx, st, "daily-digest", "run-2", time.Minute, now); !errors.Is(err, lifecycle.ErrClaimed) {
 				t.Fatalf("active ClaimRun got %v, want ErrClaimed", err)
 			}
 
 			// Advance past TTL: takeover must succeed.
 			curTime = curTime.Add(2 * time.Minute)
-			claim2, err := agentloops.ClaimRun(ctx, st, "daily-digest", "run-2", time.Minute, now)
+			claim2, err := lifecycle.ClaimRun(ctx, st, "daily-digest", "run-2", time.Minute, now)
 			if err != nil || claim2.RunID != "run-2" || claim2.Version == claim1.Version {
 				t.Fatalf("expired takeover ClaimRun failed: %+v err=%v", claim2, err)
 			}
@@ -198,13 +199,13 @@ func TestStateStoreConcurrentCASAndClaims(t *testing.T) {
 					wg.Add(1)
 					go func(worker int) {
 						defer wg.Done()
-						_, err := agentloops.ClaimRun(ctx, st, key, fmt.Sprintf("run-%d", worker), time.Minute, time.Now)
+						_, err := lifecycle.ClaimRun(ctx, st, key, fmt.Sprintf("run-%d", worker), time.Minute, time.Now)
 						switch {
 						case err == nil:
 							mu.Lock()
 							winners++
 							mu.Unlock()
-						case errors.Is(err, agentloops.ErrClaimed):
+						case errors.Is(err, lifecycle.ErrClaimed):
 						default:
 							t.Errorf("ClaimRun(%q, worker=%d) unexpected err: %v", key, worker, err)
 						}
@@ -299,13 +300,13 @@ func TestFileWALTwoStoreInstancesContention(t *testing.T) {
 			defer wg.Done()
 			for k := range 4 {
 				key := fmt.Sprintf("cross-pool-%d", k)
-				_, err := agentloops.ClaimRun(ctx, s, key, fmt.Sprintf("pool-%d", id), time.Minute, time.Now)
+				_, err := lifecycle.ClaimRun(ctx, s, key, fmt.Sprintf("pool-%d", id), time.Minute, time.Now)
 				switch {
 				case err == nil:
 					claimMu.Lock()
 					claimWinners[key]++
 					claimMu.Unlock()
-				case errors.Is(err, agentloops.ErrClaimed):
+				case errors.Is(err, lifecycle.ErrClaimed):
 				default:
 					t.Errorf("pool %d ClaimRun(%q): %v", id, key, err)
 				}
@@ -725,5 +726,63 @@ func TestFileWALModeEnabledAndContextCancellation(t *testing.T) {
 	sink := st.NewTraceSink()
 	if err := sink.Emit(cancelCtx, agentloops.TraceEvent{RunID: "run-1", Kind: agentloops.TraceRunStart}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Emit cancelled got %v, want context.Canceled", err)
+	}
+	if _, err := st.KillSwitch().Check(cancelCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("KillSwitch.Check cancelled got %v, want context.Canceled", err)
+	}
+}
+
+func TestKillSwitch(t *testing.T) {
+	ctx := context.Background()
+
+	for _, fac := range storeFactories() {
+		t.Run(fac.name, func(t *testing.T) {
+			st := fac.open(t)
+			ks := st.KillSwitch()
+
+			// Default state is unhalted.
+			status, err := ks.Check(ctx)
+			if err != nil || status.Halted {
+				t.Fatalf("initial Check got (%+v, %v), want unhalted", status, err)
+			}
+
+			// Halt with explicit reason.
+			if err := st.SetKillSwitch(ctx, true, "  emergency maintenance  "); err != nil {
+				t.Fatalf("SetKillSwitch halt: %v", err)
+			}
+			status, err = ks.Check(ctx)
+			if err != nil || !status.Halted || status.Reason != "emergency maintenance" {
+				t.Fatalf("halted Check got (%+v, %v), want halted with trimmed reason", status, err)
+			}
+
+			// Empty reason defaults to "kill switch active".
+			if err := st.SetKillSwitch(ctx, true, "   "); err != nil {
+				t.Fatalf("SetKillSwitch empty reason: %v", err)
+			}
+			status, err = ks.Check(ctx)
+			if err != nil || !status.Halted || status.Reason != "kill switch active" {
+				t.Fatalf("default reason Check got (%+v, %v)", status, err)
+			}
+
+			// Unhalt clears halt state.
+			if err := st.SetKillSwitch(ctx, false, ""); err != nil {
+				t.Fatalf("SetKillSwitch clear: %v", err)
+			}
+			status, err = ks.Check(ctx)
+			if err != nil || status.Halted {
+				t.Fatalf("cleared Check got (%+v, %v), want unhalted", status, err)
+			}
+
+			// Closed store returns ErrStoreClosed and CheckKillSwitch fails closed as halted.
+			if err := st.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if _, err := ks.Check(ctx); !errors.Is(err, sqlite.ErrStoreClosed) {
+				t.Fatalf("closed Check got %v, want ErrStoreClosed", err)
+			}
+			if stClosed, halted := agentloops.CheckKillSwitch(ctx, ks); !halted || !strings.Contains(stClosed.Reason, "kill switch check failed") {
+				t.Fatalf("CheckKillSwitch on closed store got (%+v, %v), want fail-closed halt", stClosed, halted)
+			}
+		})
 	}
 }

@@ -35,7 +35,7 @@ func RunVerified(ctx context.Context, cfg VerifiedConfig, req RunRequest) (res R
 	if len(cfg.Verifiers) == 0 || slices.Contains(cfg.Verifiers, nil) {
 		return fail(StopError, errors.New("at least one non-nil verifier is required"))
 	}
-	if err := validateBudget(cfg.Maker.Budget); err != nil {
+	if err := cfg.Maker.Budget.Validate(); err != nil {
 		return fail(StopError, err)
 	}
 	tracker := NewBudgetTracker(cfg.Maker.Budget)
