@@ -37,13 +37,18 @@ type Router struct {
 }
 
 // NewRouter constructs providers via llmclient.CreateProvider and validates all routes fail-closed.
+// Passing nil sink and empty runID creates a process-wide reusable Router whose per-run
+// RunID, ThreadID, and TraceSink are resolved from SharedRunFromContext on each call.
 func NewRouter(cfg RouterConfig, creds map[string]*llmclient.ProviderCredential, sink TraceSink, runID string) (*Router, error) {
 	if err := validateRouterConfig(cfg); err != nil {
 		return nil, err
 	}
-	r := &Router{cfg: cfg, providers: make(map[string]llmclient.LlmProvider, len(cfg.Profiles)), sink: sink, runID: runID}
-	if sink != nil {
-		r.obs = newRouterObserver(sink, runID)
+	r := &Router{
+		cfg:       cfg,
+		providers: make(map[string]llmclient.LlmProvider, len(cfg.Profiles)),
+		sink:      sink,
+		runID:     runID,
+		obs:       &routerObserver{sink: sink, runID: runID, ext: cfg.Observer},
 	}
 	for _, p := range cfg.Profiles {
 		cred := creds[p.ID()]
@@ -60,9 +65,7 @@ func NewRouter(cfg RouterConfig, creds map[string]*llmclient.ProviderCredential,
 			opts.RetryPolicy = po.RetryPolicy
 		}
 		opts.Limiter = po.Limiter
-		if r.obs != nil {
-			opts.Observer = r.obs
-		}
+		opts.Observer = r.obs
 		prov, err := llmclient.CreateProvider(p, cred, opts)
 		if err != nil {
 			_ = r.Close()
@@ -87,6 +90,9 @@ func NewRouter(cfg RouterConfig, creds map[string]*llmclient.ProviderCredential,
 func NewRouterFromProviders(cfg RouterConfig, providers map[string]llmclient.LlmProvider, sink TraceSink, runID string) (*Router, error) {
 	if err := validateRouterConfig(cfg); err != nil {
 		return nil, err
+	}
+	if cfg.Observer != nil {
+		return nil, errors.New("NewRouterFromProviders cannot attach RouterConfig.Observer; attach observers when constructing providers")
 	}
 	r := &Router{cfg: cfg, providers: make(map[string]llmclient.LlmProvider, len(cfg.Profiles)), sink: sink, runID: runID}
 	for _, p := range cfg.Profiles {
@@ -249,12 +255,16 @@ func (r *Router) dispatchRole(ctx context.Context, role string, req llmclient.Ll
 func (r *Router) dispatchCandidates(ctx context.Context, candidates []ResolvedRoute, req llmclient.LlmRequest, turnIndex int, stream bool, onChunk func(llmclient.StreamingChunk)) (*llmclient.LlmResponse, ResolvedRoute, error) {
 	var prev ResolvedRoute
 	var lastErr error
+	var quotaProfiles map[string]struct{}
+	sink, runID, threadID := resolveTraceTarget(ctx, r.sink, r.runID)
 	for i, c := range candidates {
-		if i > 0 && r.sink != nil {
-			kind, _ := failoverKind(lastErr)
-			_ = r.sink.Emit(ctx, TraceEvent{
-				RunID: r.runID, TurnIndex: turnIndex, Kind: TraceRouteFallback, Timestamp: time.Now().UTC(), Model: c.CanonicalModel, ProviderKind: c.ProviderKind,
-				Details: map[string]any{"from_model": prev.CanonicalModel, "from_profile": prev.ProfileID, "to_model": c.CanonicalModel, "to_profile": c.ProfileID, "error_kind": string(kind)},
+		if _, exhausted := quotaProfiles[c.ProfileID]; exhausted {
+			continue
+		}
+		if lastErr != nil && sink != nil {
+			_ = sink.Emit(ctx, TraceEvent{
+				RunID: runID, ThreadID: threadID, TurnIndex: turnIndex, Kind: TraceRouteFallback, Timestamp: time.Now().UTC(), Model: c.CanonicalModel, ProviderKind: c.ProviderKind,
+				Details: fallbackDetails(prev, c, lastErr),
 			})
 		}
 		candReq := req
@@ -267,11 +277,48 @@ func (r *Router) dispatchCandidates(ctx context.Context, candidates []ResolvedRo
 			return resp, c, nil
 		}
 		prev, lastErr = c, err
+		var perr *llmclient.LlmProviderError
+		if errors.As(err, &perr) && perr.Kind == llmclient.ErrKindRateLimited && perr.RateLimitReason == llmclient.RateLimitReasonQuota {
+			if quotaProfiles == nil {
+				quotaProfiles = map[string]struct{}{}
+			}
+			quotaProfiles[c.ProfileID] = struct{}{}
+		}
 		if _, ok := failoverKind(err); emitted || !ok {
 			return nil, c, err
 		}
 	}
 	return nil, prev, lastErr
+}
+
+func fallbackDetails(prev, next ResolvedRoute, err error) map[string]any {
+	kind, _ := failoverKind(err)
+	d := map[string]any{
+		"from_model": prev.CanonicalModel, "from_profile": prev.ProfileID,
+		"to_model": next.CanonicalModel, "to_profile": next.ProfileID,
+		"error_kind": string(kind),
+	}
+	var perr *llmclient.LlmProviderError
+	if errors.As(err, &perr) {
+		if perr.RateLimitReason != "" {
+			d["rate_limit_reason"] = string(perr.RateLimitReason)
+		}
+		if perr.RetryAfterSeconds != nil {
+			d["retry_after_seconds"] = *perr.RetryAfterSeconds
+		}
+		if perr.Status != 0 {
+			d["http_status"] = perr.Status
+		}
+		if perr.Phase != "" {
+			d["timeout_phase"] = string(perr.Phase)
+		}
+	}
+	return d
+}
+
+func resolveTraceTarget(ctx context.Context, defSink TraceSink, defRunID string) (TraceSink, string, string) {
+	sr, _ := SharedRunFromContext(ctx)
+	return cmp.Or(sr.TraceSink, defSink), cmp.Or(sr.RunID, defRunID), sr.ThreadID
 }
 
 func dispatchOne(ctx context.Context, prov llmclient.LlmProvider, req llmclient.LlmRequest, stream bool, onChunk func(llmclient.StreamingChunk)) (*llmclient.LlmResponse, bool, error) {
@@ -334,60 +381,104 @@ func (r *Router) Close() error {
 	return r.closeErr
 }
 
+type queuedTrace struct {
+	sink TraceSink
+	ev   TraceEvent
+}
+
 type routerObserver struct {
-	sync.RWMutex
+	mu      sync.Mutex
 	sink    TraceSink
 	runID   string
-	ch      chan TraceEvent
+	ext     llmclient.LlmObserver
+	ch      chan queuedTrace
 	dropped atomic.Uint64
 	closed  bool
 	done    chan struct{}
 }
 
-func newRouterObserver(sink TraceSink, runID string) *routerObserver {
-	o := &routerObserver{sink: sink, runID: runID, ch: make(chan TraceEvent, 256), done: make(chan struct{})}
-	go func() {
-		defer close(o.done)
-		for ev := range o.ch {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = o.sink.Emit(ctx, ev)
-			cancel()
-		}
-	}()
-	return o
+func (o *routerObserver) run(ch <-chan queuedTrace, done chan<- struct{}) {
+	defer close(done)
+	for item := range ch {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = item.sink.Emit(ctx, item.ev)
+		cancel()
+	}
 }
 
-func (o *routerObserver) enqueue(ev TraceEvent) {
-	o.RLock()
-	defer o.RUnlock()
-	if !o.closed {
-		select {
-		case o.ch <- ev:
-			return
-		default:
-		}
+func (o *routerObserver) enqueue(sink TraceSink, ev TraceEvent) {
+	if sink == nil {
+		return
 	}
-	o.dropped.Add(1)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.closed {
+		o.dropped.Add(1)
+		return
+	}
+	if o.ch == nil {
+		o.ch, o.done = make(chan queuedTrace, 256), make(chan struct{})
+		go o.run(o.ch, o.done)
+	}
+	select {
+	case o.ch <- queuedTrace{sink: sink, ev: ev}:
+	default:
+		o.dropped.Add(1)
+	}
 }
 
 func (o *routerObserver) close() {
-	o.Lock()
-	if !o.closed {
-		o.closed = true
+	o.mu.Lock()
+	if o.closed {
+		o.mu.Unlock()
+		return
+	}
+	o.closed = true
+	done := o.done
+	if o.ch != nil {
 		close(o.ch)
 	}
-	o.Unlock()
-	<-o.done
+	o.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 }
 
-func (o *routerObserver) OnAttemptEnd(_ context.Context, ev llmclient.AttemptEndEvent) {
-	o.enqueue(TraceEvent{
-		RunID: o.runID, Kind: TraceLlmAttempt, Timestamp: time.Now().UTC(), Model: ev.Model, ProviderKind: ev.ProviderKind,
+func (o *routerObserver) emit(ctx context.Context, ev TraceEvent) {
+	sr, _ := SharedRunFromContext(ctx)
+	ev.RunID, ev.ThreadID = cmp.Or(sr.RunID, o.runID), sr.ThreadID
+	if sr.TraceSink != nil {
+		emitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = sr.TraceSink.Emit(emitCtx, ev)
+		cancel()
+		return
+	}
+	o.enqueue(o.sink, ev)
+}
+
+func (o *routerObserver) callExt(fn func()) {
+	defer func() {
+		if recover() != nil {
+			o.dropped.Add(1)
+		}
+	}()
+	fn()
+}
+
+func (o *routerObserver) OnAttemptEnd(ctx context.Context, ev llmclient.AttemptEndEvent) {
+	if o.ext != nil {
+		o.callExt(func() { o.ext.OnAttemptEnd(ctx, ev) })
+	}
+	o.emit(ctx, TraceEvent{
+		Kind: TraceLlmAttempt, Timestamp: time.Now().UTC(), Model: ev.Model, ProviderKind: ev.ProviderKind,
 		Details: map[string]any{"call_id": ev.CallID, "operation": string(ev.Operation), "provider": ev.Provider, "attempt": ev.Attempt, "http_status": ev.HTTPStatus, "duration_ms": ev.DurationMs, "queued_ms": ev.QueuedMs, "safe_headers": maps.Clone(ev.SafeHeaders), "retry": ev.Retry},
 	})
 }
 
-func (o *routerObserver) OnCallEnd(_ context.Context, ev llmclient.CallEndEvent) {
+func (o *routerObserver) OnCallEnd(ctx context.Context, ev llmclient.CallEndEvent) {
+	if o.ext != nil {
+		o.callExt(func() { o.ext.OnCallEnd(ctx, ev) })
+	}
 	var u *Usage
 	if ev.Usage != nil {
 		u = &Usage{InputTokens: ev.Usage.InputTokens, CachedInputTokens: ev.Usage.CachedTokens, OutputTokens: ev.Usage.OutputTokens}
@@ -395,8 +486,8 @@ func (o *routerObserver) OnCallEnd(_ context.Context, ev llmclient.CallEndEvent)
 			u.WebSearchRequests = *ev.Usage.WebSearchRequests
 		}
 	}
-	o.enqueue(TraceEvent{
-		RunID: o.runID, Kind: TraceLlmCall, Timestamp: time.Now().UTC(), Model: ev.Model, ProviderKind: ev.ProviderKind, Usage: u,
+	o.emit(ctx, TraceEvent{
+		Kind: TraceLlmCall, Timestamp: time.Now().UTC(), Model: ev.Model, ProviderKind: ev.ProviderKind, Usage: u,
 		Details: map[string]any{"call_id": ev.CallID, "operation": string(ev.Operation), "provider": ev.Provider, "outcome": string(ev.Outcome), "duration_ms": ev.DurationMs, "attempts": ev.Attempts, "ttft_ms": ev.TTFTMs, "error_kind": string(ev.ErrorKind), "timeout_phase": string(ev.TimeoutPhase)},
 	})
 }

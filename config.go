@@ -21,6 +21,9 @@ type RouterConfig struct {
 	MakerRole              string                         `json:"maker_role,omitempty"`
 	CheckerRole            string                         `json:"checker_role,omitempty"`
 	AuthoringRoles         []string                       `json:"authoring_roles,omitempty"`
+	// Observer attaches an optional external llmclient.LlmObserver (for example, llmclient/otel/go)
+	// invoked synchronously with the caller's context alongside any TraceSink.
+	Observer llmclient.LlmObserver `json:"-"`
 }
 
 type ProfileClientConfig struct {

@@ -10,7 +10,7 @@ Cloud-agnostic, local-first, serverless agent loop orchestrator in Go, built dir
 
 ## Packages
 
-- `github.com/descoped/agent-loops` — core types, ports, `Trusted`/`Untrusted` prompt framing, strict config decoding, `BudgetTracker` + `StartGuard` + `KillSwitch`, `NewTypedTool`, fail-closed `Router` (unary and opt-in streaming via `DispatchRoleStream`), append-only `RunLoop` (with opt-in `OnChunk` streaming and `AcceptUntrustedExec` lethal-trifecta startup lint), and `RunVerified` (Maker ≠ Checker).
+- `github.com/descoped/agent-loops` — core types, ports, `Trusted`/`Untrusted` prompt framing, strict config decoding, `BudgetTracker` + `StartGuard` + `KillSwitch`, `NewTypedTool`, fail-closed `Router` (reusable process-wide via `NewRouter(cfg, creds, nil, "")`, optional `RouterConfig.Observer` fan-out, unary and opt-in streaming via `DispatchRoleStream`), append-only `RunLoop` (with opt-in `OnChunk` streaming and `AcceptUntrustedExec` lethal-trifecta startup lint), and `RunVerified` (Maker ≠ Checker).
 - `github.com/descoped/agent-loops/lifecycle` — host-side idempotent run claiming (`ClaimRun`) and human-approval checkpoints (`ApprovalCheckpoint`, `HashArtifact`, `CheckResume`) built on `StateStore` and `Artifact`.
 - `github.com/descoped/agent-loops/schedule` — declarative JSON `TurnSchedule` / `LoopData` (`ParseLoopData`, `DecodeLoopData`) implementing `TurnSelector`.
 - `github.com/descoped/agent-loops/store` — zero-dep in-memory stores, local filesystem CAS `StateStore` (`O_CREATE|O_EXCL` lockfile + atomic rename), append-only JSONL `FactStore` & `TraceSink`, and `FileKillSwitch`.
