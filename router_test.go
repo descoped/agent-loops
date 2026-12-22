@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1037,5 +1038,170 @@ func TestRouterCrossKindFailoverClearsProviderOptions(t *testing.T) {
 	}, 0)
 	if err != nil || kind != llmclient.ProviderKindAnthropic || resp.Text() != "ant ok" {
 		t.Fatalf("expected clean cross-kind failover, got kind=%s resp=%v err=%v", kind, resp, err)
+	}
+}
+
+type recordingExtObserver struct {
+	mu           sync.Mutex
+	panicOnCall  bool
+	attemptCtxs  []any
+	callCtxs     []any
+	attemptCount int
+	callCount    int
+}
+
+type obsCtxKey struct{}
+
+func (o *recordingExtObserver) OnAttemptEnd(ctx context.Context, _ llmclient.AttemptEndEvent) {
+	o.mu.Lock()
+	o.attemptCount++
+	o.attemptCtxs = append(o.attemptCtxs, ctx.Value(obsCtxKey{}))
+	doPanic := o.panicOnCall
+	o.mu.Unlock()
+	if doPanic {
+		panic("observer boom")
+	}
+}
+
+func (o *recordingExtObserver) OnCallEnd(ctx context.Context, _ llmclient.CallEndEvent) {
+	o.mu.Lock()
+	o.callCount++
+	o.callCtxs = append(o.callCtxs, ctx.Value(obsCtxKey{}))
+	doPanic := o.panicOnCall
+	o.mu.Unlock()
+	if doPanic {
+		panic("observer boom")
+	}
+}
+
+func TestRouterMultiObserverReusableContextAndThreadID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"1","model":"m1","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`))
+	}))
+	defer srv.Close()
+
+	extObs := &recordingExtObserver{panicOnCall: true}
+	prof := mustProfile(t, llmclient.ProviderProfileParams{
+		ID: "local", Kind: llmclient.ProviderKindOpenAICompatible, BaseURL: strPtr(srv.URL), Serves: []string{"m1"},
+	})
+	cfg := agentloops.RouterConfig{
+		Profiles: []*llmclient.ProviderProfile{prof},
+		Catalog:  []llmclient.ModelSpec{{Provider: "openai", ID: "m1", ContextWindow: 8000, MaxOutput: 1000, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)}},
+		Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "m1"}},
+		Observer: extObs,
+	}
+	// Process-wide reusable router with nil sink and empty runID.
+	r, err := agentloops.NewRouter(cfg, nil, nil, "")
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+
+	sink1 := &memTraceSink{}
+	sink2 := &memTraceSink{}
+	ctx1 := context.WithValue(context.Background(), obsCtxKey{}, "trace-1")
+	ctx2 := context.WithValue(context.Background(), obsCtxKey{}, "trace-2")
+
+	res1 := agentloops.RunLoop(ctx1, agentloops.LoopConfig{
+		Router: r, TurnSelector: agentloops.StaticTurn("worker", 32), TraceSink: sink1, Budget: agentloops.Budget{MaxTurns: 2},
+	}, agentloops.RunRequest{RunID: "run-1", ThreadID: "thr-1", Prompt: agentloops.Prompt{Task: "one"}})
+	res2 := agentloops.RunLoop(ctx2, agentloops.LoopConfig{
+		Router: r, TurnSelector: agentloops.StaticTurn("worker", 32), TraceSink: sink2, Budget: agentloops.Budget{MaxTurns: 2},
+	}, agentloops.RunRequest{RunID: "run-2", ThreadID: "thr-2", Prompt: agentloops.Prompt{Task: "two"}})
+	if err := r.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if res1.StopReason != agentloops.StopCompleted || res2.StopReason != agentloops.StopCompleted {
+		t.Fatalf("unexpected stop reasons: %s (%v), %s (%v)", res1.StopReason, res1.Err, res2.StopReason, res2.Err)
+	}
+
+	// External observer received both calls synchronously with caller context despite panicking.
+	extObs.mu.Lock()
+	if extObs.attemptCount != 2 || extObs.callCount != 2 ||
+		!slices.Equal(extObs.attemptCtxs, []any{"trace-1", "trace-2"}) ||
+		!slices.Equal(extObs.callCtxs, []any{"trace-1", "trace-2"}) {
+		t.Fatalf("external observer mismatch: attempts=%d(%v) calls=%d(%v)", extObs.attemptCount, extObs.attemptCtxs, extObs.callCount, extObs.callCtxs)
+	}
+	extObs.mu.Unlock()
+
+	// Each per-run TraceSink received ONLY its own llm_attempt & llm_call events with RunID & ThreadID stamped.
+	checkSink := func(name string, s *memTraceSink, wantRun, wantThread string) {
+		t.Helper()
+		var gotAttempt, gotCall bool
+		for _, ev := range s.snapshot() {
+			if ev.RunID != wantRun || ev.ThreadID != wantThread {
+				t.Fatalf("%s event %s has run=%q thread=%q, want %q/%q", name, ev.Kind, ev.RunID, ev.ThreadID, wantRun, wantThread)
+			}
+			if ev.Kind == agentloops.TraceLlmAttempt {
+				gotAttempt = true
+			}
+			if ev.Kind == agentloops.TraceLlmCall {
+				gotCall = true
+			}
+		}
+		if !gotAttempt || !gotCall {
+			t.Fatalf("%s missing llm observer events: attempt=%v call=%v", name, gotAttempt, gotCall)
+		}
+	}
+	checkSink("sink1", sink1, "run-1", "thr-1")
+	checkSink("sink2", sink2, "run-2", "thr-2")
+}
+
+func TestRouterQuotaSkipsSameProfileAndEnrichesFallbackTrace(t *testing.T) {
+	p1 := mustProfile(t, llmclient.ProviderProfileParams{ID: "acct-a", Kind: llmclient.ProviderKindOpenAI, Serves: []string{"m1", "m1-alt"}})
+	p2 := mustProfile(t, llmclient.ProviderProfileParams{ID: "acct-b", Kind: llmclient.ProviderKindAnthropic, Serves: []string{"m2"}})
+	catalog := []llmclient.ModelSpec{
+		{Provider: "openai", ID: "m1", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+		{Provider: "openai", ID: "m1-alt", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+		{Provider: "anthropic", ID: "m2", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+	}
+	retryAfter := uint64(45)
+	provA := newStubProvider("acct-a", llmclient.ProviderKindOpenAI)
+	provA.handler = func(_ context.Context, _ llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+		return nil, llmclient.NewRateLimitedErrorWithReason(llmclient.RateLimitReasonQuota, &retryAfter)
+	}
+	provB := newStubProvider("acct-b", llmclient.ProviderKindAnthropic)
+	provB.handler = func(_ context.Context, req llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+		return &llmclient.LlmResponse{
+			Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "from-b"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+		}, nil
+	}
+
+	sink := &memTraceSink{}
+	f := false
+	r, err := agentloops.NewRouterFromProviders(agentloops.RouterConfig{
+		Profiles:               []*llmclient.ProviderProfile{p1, p2},
+		Catalog:                catalog,
+		Roles:                  map[string]agentloops.RoleConfig{"worker": {Target: "m1", Fallback: []string{"m1-alt", "m2"}}},
+		RequireDistinctChecker: &f,
+	}, map[string]llmclient.LlmProvider{"acct-a": provA, "acct-b": provB}, sink, "run-quota")
+	if err != nil {
+		t.Fatalf("NewRouterFromProviders: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	ctx := agentloops.WithSharedRun(context.Background(), agentloops.SharedRun{RunID: "run-quota", ThreadID: "thr-q", TraceSink: sink})
+	resp, kind, err := r.DispatchRole(ctx, "worker", llmclient.LlmRequest{
+		Messages: []llmclient.Message{llmclient.UserMessage("hi")}, MaxTokens: 32,
+	}, 0)
+	if err != nil || kind != llmclient.ProviderKindAnthropic || resp.Text() != "from-b" {
+		t.Fatalf("expected failover to acct-b, got kind=%s resp=%v err=%v", kind, resp, err)
+	}
+	// m1-alt on acct-a MUST have been skipped (only 1 call to provA).
+	if len(provA.recordedCalls()) != 1 {
+		t.Fatalf("expected same-profile fallback m1-alt to be skipped on quota, got %d calls to acct-a", len(provA.recordedCalls()))
+	}
+	var fbEvents []agentloops.TraceEvent
+	for _, ev := range sink.snapshot() {
+		if ev.Kind == agentloops.TraceRouteFallback {
+			fbEvents = append(fbEvents, ev)
+		}
+	}
+	if len(fbEvents) != 1 {
+		t.Fatalf("expected 1 route_fallback event (skipping m1-alt), got %d", len(fbEvents))
+	}
+	fb := fbEvents[0]
+	if fb.ThreadID != "thr-q" || fb.Details["to_profile"] != "acct-b" || fb.Details["rate_limit_reason"] != "quota" || fb.Details["retry_after_seconds"] != uint64(45) {
+		t.Fatalf("unexpected fallback trace event: %+v", fb)
 	}
 }
