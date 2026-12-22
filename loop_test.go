@@ -2543,3 +2543,52 @@ func TestLoopContainerIDProviderToolAccessAndTypedToolOptions(t *testing.T) {
 		}
 	})
 }
+
+func TestLoopMultimodalPromptAndCaps(t *testing.T) {
+	img := llmclient.ImageBlock{Source: llmclient.Base64Source{MediaType: "image/png", Data: strings.Repeat("A", 32)}}
+
+	t.Run("Untrusted.Media attaches to user turn and counts against Usage.MediaBytes", func(t *testing.T) {
+		var sawBlocks []llmclient.ContentBlock
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+			sawBlocks = req.Messages[len(req.Messages)-1].Content
+			return &llmclient.LlmResponse{
+				Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "looks clean"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+			}, nil
+		}
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Budget: agentloops.Budget{MaxTurns: 2, MaxTotalMediaBytes: 64},
+		}, agentloops.RunRequest{
+			RunID: "run-mm-prompt",
+			Prompt: agentloops.Prompt{
+				Instructions: agentloops.TrustedString("Inspect screenshot."),
+				Task:         "Check contrast.",
+				Context:      []agentloops.Untrusted{{Source: "screenshot.png", Content: "rendered page", Media: []llmclient.MediaBlock{img}}},
+			},
+		})
+		if res.StopReason != agentloops.StopCompleted || res.Usage.MediaBytes != 32 {
+			t.Fatalf("expected StopCompleted with MediaBytes=32, got stop=%s bytes=%d err=%v", res.StopReason, res.Usage.MediaBytes, res.Err)
+		}
+		if len(sawBlocks) != 2 {
+			t.Fatalf("expected text + image block in user turn, got %d blocks", len(sawBlocks))
+		}
+		if _, ok := sawBlocks[1].(llmclient.ImageBlock); !ok {
+			t.Fatalf("expected ImageBlock at index 1, got %T", sawBlocks[1])
+		}
+	})
+
+	t.Run("oversized prompt media fails closed before turn 0", func(t *testing.T) {
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic)
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Budget: agentloops.Budget{MaxTurns: 2, MaxTotalMediaBytes: 16},
+		}, agentloops.RunRequest{
+			RunID:  "run-mm-over",
+			Prompt: agentloops.Prompt{Task: "Check.", Context: []agentloops.Untrusted{{Source: "big.png", Media: []llmclient.MediaBlock{img}}}},
+		})
+		if res.StopReason != agentloops.StopError || len(prov.recordedCalls()) != 0 {
+			t.Fatalf("expected StopError before turn 0, got stop=%s calls=%d err=%v", res.StopReason, len(prov.recordedCalls()), res.Err)
+		}
+	})
+}

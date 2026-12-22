@@ -43,6 +43,9 @@ func LoadTrustedFS(fsys fs.FS, paths ...string) (Trusted, error) {
 type Untrusted struct {
 	Source  string
 	Content string
+	// Media holds untrusted user-turn images or PDFs framed alongside Content.
+	// Trusted instructions remain strictly text-only.
+	Media []llmclient.MediaBlock
 }
 
 // FormatUntrusted frames u deterministically with the SHA-256 hex digest of its original content,
@@ -78,19 +81,37 @@ type Prompt struct {
 
 func (p Prompt) BuildMessages() ([]llmclient.Message, error) {
 	var userParts []string
+	var media []llmclient.MediaBlock
 	if task := strings.TrimSpace(p.Task); task != "" {
 		userParts = append(userParts, task)
 	}
 	for _, u := range p.Context {
 		userParts = append(userParts, FormatUntrusted(u))
+		if len(u.Media) > 0 {
+			if _, ok := mediaBlocksBytes(u.Media); !ok {
+				return nil, errors.New("untrusted media contains unsupported or nil block")
+			}
+			media = append(media, u.Media...)
+		}
 	}
-	if len(userParts) == 0 {
+	if len(userParts) == 0 && len(media) == 0 {
 		return nil, errors.New("prompt must include a task or untrusted context")
 	}
 	msgs := make([]llmclient.Message, 0, 2)
 	if !p.Instructions.IsEmpty() {
 		msgs = append(msgs, llmclient.SystemMessage(p.Instructions.text))
 	}
-	msgs = append(msgs, llmclient.UserMessage(strings.Join(userParts, "\n\n")))
+	if len(media) == 0 {
+		msgs = append(msgs, llmclient.UserMessage(strings.Join(userParts, "\n\n")))
+		return msgs, nil
+	}
+	blocks := make([]llmclient.ContentBlock, 0, 1+len(media))
+	if len(userParts) > 0 {
+		blocks = append(blocks, llmclient.TextBlock{Text: strings.Join(userParts, "\n\n")})
+	}
+	for _, m := range media {
+		blocks = append(blocks, m)
+	}
+	msgs = append(msgs, llmclient.Message{Role: llmclient.RoleUser, Content: blocks})
 	return msgs, nil
 }

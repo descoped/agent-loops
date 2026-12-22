@@ -90,6 +90,9 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			}
 		}
 	}
+	if err := checkPromptMedia(req.Prompt, tracker); err != nil {
+		return fail(StopError, err)
+	}
 
 	stopOrErr := func() StopReason { r, _ := StopReasonFromContext(gctx); return cmp.Or(r, StopError) }
 	phase := TurnPhaseInitial
@@ -604,6 +607,28 @@ func truncateToolOutput(s string, maxBytes int) string {
 		cut--
 	}
 	return s[:cut] + truncatedMarker
+}
+
+func checkPromptMedia(p Prompt, tracker *BudgetTracker) error {
+	var all []llmclient.MediaBlock
+	for _, u := range p.Context {
+		all = append(all, u.Media...)
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	b := tracker.Budget()
+	if len(all) > b.EffectiveMaxMediaBlocksPerTurn() {
+		return fmt.Errorf("prompt media block count %d exceeds limit %d", len(all), b.EffectiveMaxMediaBlocksPerTurn())
+	}
+	mb, ok := mediaBlocksBytes(all)
+	if !ok {
+		return errors.New("prompt media contains unsupported or nil block")
+	}
+	if !tracker.RecordMedia(mb) {
+		return fmt.Errorf("prompt media size %d exceeds run media byte limit %d", mb, b.EffectiveMaxTotalMediaBytes())
+	}
+	return nil
 }
 
 func providerToolsForTurn(pts []llmclient.ProviderTool, containerID, containerProfile string, kind llmclient.ProviderKind, profileID string) []llmclient.ProviderTool {

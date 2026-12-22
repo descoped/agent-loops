@@ -223,6 +223,9 @@ type Artifact struct {
 	Content   string            `json:"content"`
 	Citations []string          `json:"citations,omitempty"`
 	Metadata  map[string]string `json:"metadata,omitempty"`
+	// Media carries optional host-attached visual/PDF evidence for Visual Maker != Checker
+	// verification (excluded from JSON serialization so base64 blobs are never dumped into text).
+	Media []llmclient.MediaBlock `json:"-"`
 }
 
 type ArtifactSchema struct {
