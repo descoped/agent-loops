@@ -108,6 +108,8 @@ jobs:
         include:
           - dir: adapters/otel
             cgo_zero: true
+          - dir: adapters/s3
+            cgo_zero: true
           - dir: adapters/sqlite
             cgo_zero: true
           - dir: adapters/wasm
