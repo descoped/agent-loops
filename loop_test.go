@@ -2407,3 +2407,139 @@ func TestLoopSpanStarter(t *testing.T) {
 		}
 	})
 }
+
+func TestLoopContainerIDProviderToolAccessAndTypedToolOptions(t *testing.T) {
+	t.Run("Anthropic CodeExecutionTool carries ContainerID across paused and follow-up turns", func(t *testing.T) {
+		var seenContainers []string
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			got := ""
+			for _, pt := range req.ProviderTools {
+				if ce, ok := pt.(llmclient.CodeExecutionTool); ok && ce.Container != nil {
+					got = *ce.Container
+				}
+			}
+			seenContainers = append(seenContainers, got)
+			switch callIdx {
+			case 0:
+				return &llmclient.LlmResponse{
+					Content: []llmclient.ContentBlock{
+						llmclient.ProviderToolBlock{Provider: "anthropic", Data: map[string]any{"container": map[string]any{"id": "cnt-123"}}},
+					},
+					FinishReason: llmclient.FinishReasonPaused{}, ModelID: req.Model,
+				}, nil
+			case 1:
+				return &llmclient.LlmResponse{
+					Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "analysis complete"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+				}, nil
+			default:
+				t.Fatalf("unexpected call %d", callIdx)
+				return nil, nil
+			}
+		}
+		origPT := []llmclient.ProviderTool{llmclient.CodeExecutionTool{}}
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			ProviderTools: origPT, Budget: agentloops.Budget{MaxTurns: 4},
+		}, agentloops.RunRequest{RunID: "run-cnt", Prompt: agentloops.Prompt{Task: "run code"}})
+		if res.StopReason != agentloops.StopCompleted || res.ContainerID != "cnt-123" {
+			t.Fatalf("expected completed with ContainerID=cnt-123, got stop=%s cid=%q err=%v", res.StopReason, res.ContainerID, res.Err)
+		}
+		if len(seenContainers) != 2 || seenContainers[0] != "" || seenContainers[1] != "cnt-123" {
+			t.Fatalf("expected container continuity [\"\", \"cnt-123\"], got %v", seenContainers)
+		}
+		if origPT[0].(llmclient.CodeExecutionTool).Container != nil {
+			t.Fatal("cfg.ProviderTools must not be mutated")
+		}
+	})
+
+	t.Run("Gemini CodeExecutionTool never receives Container", func(t *testing.T) {
+		prov := newStubProvider("gem", llmclient.ProviderKindGemini)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			for _, pt := range req.ProviderTools {
+				if ce, ok := pt.(llmclient.CodeExecutionTool); ok && ce.Container != nil {
+					t.Fatalf("gemini must never receive Container, got %q", *ce.Container)
+				}
+			}
+			if callIdx == 0 {
+				return &llmclient.LlmResponse{
+					Content: []llmclient.ContentBlock{
+						llmclient.ProviderToolBlock{Provider: "openai", Data: map[string]any{"container_id": "cnt-ignore"}},
+					},
+					FinishReason: llmclient.FinishReasonPaused{}, ModelID: req.Model,
+				}, nil
+			}
+			return &llmclient.LlmResponse{
+				Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "ok"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+			}, nil
+		}
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("gemini-2.5-pro", 64),
+			ProviderTools: []llmclient.ProviderTool{llmclient.CodeExecutionTool{}}, Budget: agentloops.Budget{MaxTurns: 3},
+		}, agentloops.RunRequest{RunID: "run-gem-cnt", Prompt: agentloops.Prompt{Task: "run"}})
+		if res.StopReason != agentloops.StopCompleted {
+			t.Fatalf("expected StopCompleted, got %s (%v)", res.StopReason, res.Err)
+		}
+	})
+
+	t.Run("granular ProviderToolAccess allows ToolSearchTool with write tool and blocks non-RO on checker", func(t *testing.T) {
+		if agentloops.ProviderToolAccess(llmclient.ToolSearchTool{}) != 0 {
+			t.Fatal("ToolSearchTool should have 0 access")
+		}
+		if agentloops.ProviderToolAccess(llmclient.FileSearchTool{}) != agentloops.AccessUntrustedInput {
+			t.Fatal("FileSearchTool should be AccessUntrustedInput")
+		}
+		if agentloops.ProviderToolAccess(llmclient.CodeExecutionTool{}) != agentloops.AccessExec {
+			t.Fatal("CodeExecutionTool should be AccessExec")
+		}
+		if agentloops.ProviderToolAccess(llmclient.MCPTool{}).IsReadOnly() || agentloops.ProviderToolAccess(nil).IsReadOnly() {
+			t.Fatal("MCPTool and nil provider tools must fail closed as non-read-only")
+		}
+
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+			return &llmclient.LlmResponse{
+				Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "ok"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+			}, nil
+		}
+		writeTool := agentloops.NewTypedTool("write", "write", map[string]any{"type": "object"}, agentloops.AccessWrite,
+			func(_ context.Context, _ struct{}) (string, error) { return "ok", nil },
+			agentloops.WithStrict(false), agentloops.WithDeferLoading(true),
+		)
+		def := writeTool.Definition()
+		if def.Strict == nil || *def.Strict || def.DeferLoading == nil || !*def.DeferLoading {
+			t.Fatalf("unexpected WithStrict/WithDeferLoading definition: %+v", def)
+		}
+		// ToolSearchTool (0) + writeTool (AccessWrite) has no untrusted+egress -> allowed without AcceptUntrustedExec.
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			Tools: []agentloops.Tool{writeTool}, ProviderTools: []llmclient.ProviderTool{llmclient.ToolSearchTool{}},
+			Budget: agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "run-ts-write", Prompt: agentloops.Prompt{Task: "go"}})
+		if res.StopReason != agentloops.StopCompleted {
+			t.Fatalf("expected StopCompleted for ToolSearchTool + write tool, got %s (%v)", res.StopReason, res.Err)
+		}
+
+		// WebSearchTool (UntrustedInput|Egress) + CodeExecutionTool (Exec) requires AcceptUntrustedExec.
+		resTri := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			ProviderTools: []llmclient.ProviderTool{llmclient.WebSearchTool{}, llmclient.CodeExecutionTool{}},
+			Budget:        agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "run-pt-trifecta", Prompt: agentloops.Prompt{Task: "go"}})
+		if resTri.StopReason != agentloops.StopError || resTri.Err == nil || !strings.Contains(resTri.Err.Error(), "AcceptUntrustedExec") {
+			t.Fatalf("expected AcceptUntrustedExec error for WebSearchTool+CodeExecutionTool, got stop=%s err=%v", resTri.StopReason, resTri.Err)
+		}
+
+		// Checker refuses non-RO ProviderTool (WebSearchTool).
+		sharedCtx := agentloops.WithSharedRun(context.Background(), agentloops.SharedRun{
+			RunID: "run-chk-pt", Tracker: agentloops.NewBudgetTracker(agentloops.Budget{MaxTurns: 2}), IsChecker: true,
+		})
+		resChk := agentloops.RunLoop(sharedCtx, agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			ProviderTools: []llmclient.ProviderTool{llmclient.WebSearchTool{}}, Budget: agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "run-chk-pt", Prompt: agentloops.Prompt{Task: "verify"}})
+		if resChk.StopReason != agentloops.StopError || resChk.Err == nil || !strings.Contains(resChk.Err.Error(), "non-read-only provider tool") {
+			t.Fatalf("expected checker refusal of WebSearchTool, got stop=%s err=%v", resChk.StopReason, resChk.Err)
+		}
+	})
+}

@@ -15,9 +15,34 @@ type ToolDomainError struct{ Msg string }
 func (e ToolDomainError) Error() string { return e.Msg }
 func DomainError(msg string) error      { return ToolDomainError{Msg: msg} }
 
+// ToolOption customizes the llmclient.ToolDefinition built by NewTypedTool.
+type ToolOption func(*llmclient.ToolDefinition)
+
+// WithStrict explicitly sets ToolDefinition.Strict (true or false).
+func WithStrict(strict bool) ToolOption {
+	return func(d *llmclient.ToolDefinition) {
+		v := strict
+		d.Strict = &v
+	}
+}
+
+// WithDeferLoading sets ToolDefinition.DeferLoading for use with llmclient.ToolSearchTool.
+func WithDeferLoading(deferLoading bool) ToolOption {
+	return func(d *llmclient.ToolDefinition) {
+		v := deferLoading
+		d.DeferLoading = &v
+	}
+}
+
 // NewTypedTool wraps a typed Go handler with explicit JSON Schema and strict JSON decoding.
-func NewTypedTool[In, Out any](name, description string, inputSchema map[string]any, access Access, fn func(ctx context.Context, in In) (Out, error)) Tool {
-	return &typedTool[In, Out]{def: llmclient.ToolDefinition{Name: name, Description: description, InputSchema: inputSchema}, access: access, fn: fn}
+func NewTypedTool[In, Out any](name, description string, inputSchema map[string]any, access Access, fn func(ctx context.Context, in In) (Out, error), opts ...ToolOption) Tool {
+	def := llmclient.ToolDefinition{Name: name, Description: description, InputSchema: inputSchema}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&def)
+		}
+	}
+	return &typedTool[In, Out]{def: def, access: access, fn: fn}
 }
 
 type typedTool[In, Out any] struct {

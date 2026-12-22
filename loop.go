@@ -62,7 +62,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		emit(TraceEvent{Kind: TraceRunStart, Message: cfg.Name})
 	}
 	var activeKind llmclient.ProviderKind
-	var activeProfile, coerceTool, lastModel string
+	var activeProfile, activeContainer, containerProfile, coerceTool, lastModel string
 	var toolDefs []llmclient.ToolDefinition
 	var ctxWindow, prevConvTokens uint64
 	var lastFinish llmclient.FinishReason
@@ -74,7 +74,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		return append([]llmclient.Message{*sysMsg}, convMsgs...)
 	}
 	defer func() {
-		res.RunID, res.Usage, res.Messages, res.ProviderKind, res.ProfileID = runID, tracker.Usage(), allMsgs(), activeKind, activeProfile
+		res.RunID, res.Usage, res.Messages, res.ProviderKind, res.ProfileID, res.ContainerID = runID, tracker.Usage(), allMsgs(), activeKind, activeProfile, activeContainer
 		if cfg.Router != nil {
 			res.TraceDropped = cfg.Router.TraceDropped()
 		}
@@ -83,6 +83,13 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			endRunSpan(res.Err, runSpanAttrs(cfg.Name, res))
 		}
 	}()
+	if isChecker {
+		for _, pt := range cfg.ProviderTools {
+			if !ProviderToolAccess(pt).IsReadOnly() {
+				return fail(StopError, fmt.Errorf("checker refuses non-read-only provider tool %T", pt))
+			}
+		}
+	}
 
 	stopOrErr := func() StopReason { r, _ := StopReasonFromContext(gctx); return cmp.Or(r, StopError) }
 	phase := TurnPhaseInitial
@@ -197,7 +204,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			reasoning = &re
 		}
 		llmReq := llmclient.LlmRequest{
-			Model: route.CanonicalModel, Messages: allMsgs(), MaxTokens: clamped, Tools: slices.Clone(toolDefs), ProviderTools: slices.Clone(cfg.ProviderTools),
+			Model: route.CanonicalModel, Messages: allMsgs(), MaxTokens: clamped, Tools: slices.Clone(toolDefs), ProviderTools: providerToolsForTurn(cfg.ProviderTools, activeContainer, containerProfile, route.ProviderKind, route.ProfileID),
 			ToolChoice: target.ToolChoice, ResponseFormat: target.ResponseFormat, Sampling: target.Sampling, Reasoning: reasoning, PromptCaching: target.PromptCaching, ProviderOptions: maps.Clone(target.ProviderOptions),
 		}
 		emit(TraceEvent{TurnIndex: turn, Kind: TraceTurnStart, Model: route.CanonicalModel, ProviderKind: route.ProviderKind})
@@ -230,6 +237,9 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			}
 			if activeKind == "" {
 				activeKind, activeProfile = used.ProviderKind, used.ProfileID
+			}
+			if cid := resp.ContainerID(); cid != nil && *cid != "" {
+				activeContainer, containerProfile = *cid, used.ProfileID
 			}
 			ctxWindow = cmp.Or(used.Spec.ContextWindow, ctxWindow)
 			tracker.RecordTurn(resp.Usage)
@@ -395,7 +405,7 @@ func prepareLoop(cfg LoopConfig, req RunRequest) (map[string]Tool, *llmclient.Me
 		}
 		tools[name] = t
 	}
-	if err := checkUntrustedExec(cfg.Tools, len(cfg.ProviderTools) > 0, cfg.AcceptUntrustedExec); err != nil {
+	if err := checkUntrustedExec(cfg.Tools, cfg.ProviderTools, cfg.AcceptUntrustedExec); err != nil {
 		return nil, nil, nil, err
 	}
 	var sys *llmclient.Message
@@ -596,10 +606,27 @@ func truncateToolOutput(s string, maxBytes int) string {
 	return s[:cut] + truncatedMarker
 }
 
-func checkUntrustedExec(tools []Tool, hasProviderTools, accept bool) error {
+func providerToolsForTurn(pts []llmclient.ProviderTool, containerID, containerProfile string, kind llmclient.ProviderKind, profileID string) []llmclient.ProviderTool {
+	out := slices.Clone(pts)
+	if containerID == "" || profileID != containerProfile || (kind != llmclient.ProviderKindAnthropic && kind != llmclient.ProviderKindOpenAI) {
+		return out
+	}
+	for i, pt := range out {
+		if _, ok := pt.(llmclient.CodeExecutionTool); ok {
+			cid := containerID
+			out[i] = llmclient.CodeExecutionTool{Container: &cid}
+		}
+	}
+	return out
+}
+
+func checkUntrustedExec(tools []Tool, providerTools []llmclient.ProviderTool, accept bool) error {
 	var u Access
-	if hasProviderTools {
-		u = AccessUntrustedInput | AccessEgress
+	for _, pt := range providerTools {
+		if pt == nil {
+			return errors.New("provider tools must not contain nil entries")
+		}
+		u |= ProviderToolAccess(pt)
 	}
 	for _, t := range tools {
 		u |= t.Access()
