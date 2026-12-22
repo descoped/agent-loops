@@ -2291,3 +2291,119 @@ func TestLoopWebSearchAndMediaBudgetCaps(t *testing.T) {
 		}
 	})
 }
+
+type recordedSpan struct {
+	name     string
+	ended    bool
+	endErr   error
+	endAttrs map[string]any
+}
+
+type recordingSpanStarter struct {
+	mu        sync.Mutex
+	spans     []*recordedSpan
+	returnNil bool
+}
+
+func (r *recordingSpanStarter) StartSpan(ctx context.Context, name string, _ map[string]any) (context.Context, func(error, map[string]any)) {
+	sp := &recordedSpan{name: name}
+	r.mu.Lock()
+	r.spans = append(r.spans, sp)
+	retNil := r.returnNil
+	r.mu.Unlock()
+	end := func(err error, attrs map[string]any) {
+		r.mu.Lock()
+		sp.ended, sp.endErr, sp.endAttrs = true, err, attrs
+		r.mu.Unlock()
+	}
+	if retNil {
+		return nil, end
+	}
+	return ctx, end
+}
+
+func TestLoopSpanStarter(t *testing.T) {
+	t.Run("standalone run balances spans across tool timeout and nil ctx fallback", func(t *testing.T) {
+		ss := &recordingSpanStarter{returnNil: true}
+		prov := newStubProvider("oai", llmclient.ProviderKindOpenAI)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			if callIdx == 0 {
+				return &llmclient.LlmResponse{
+					Content: []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "t1", Name: "slow", Input: map[string]any{}}}, FinishReason: llmclient.FinishReasonToolUse{}, ModelID: req.Model,
+				}, nil
+			}
+			return &llmclient.LlmResponse{
+				Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "done"}}, FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+			}, nil
+		}
+		slow := funcTool{
+			def: llmclient.ToolDefinition{Name: "slow", Description: "slow", InputSchema: map[string]any{"type": "object"}},
+			fn: func(ctx context.Context, _ json.RawMessage) (agentloops.ToolOutput, error) {
+				<-ctx.Done()
+				return agentloops.ToolOutput{}, ctx.Err()
+			},
+		}
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			Name: "span-test", SingleProvider: prov, TurnSelector: agentloops.StaticTurn("m1", 64),
+			Tools: []agentloops.Tool{slow}, SpanStarter: ss,
+			Budget: agentloops.Budget{MaxTurns: 3, ToolTimeout: agentloops.Duration(10 * time.Millisecond)},
+		}, agentloops.RunRequest{RunID: "run-span-1", Prompt: agentloops.Prompt{Task: "go"}})
+		if res.StopReason != agentloops.StopCompleted {
+			t.Fatalf("expected StopCompleted, got %s (%v)", res.StopReason, res.Err)
+		}
+		var runs, turns, tools int
+		for _, sp := range ss.spans {
+			if !sp.ended {
+				t.Fatalf("span %q was not ended", sp.name)
+			}
+			switch sp.name {
+			case "agent.run":
+				runs++
+			case "agent.turn":
+				turns++
+			case "agent.tool":
+				tools++
+				if sp.endAttrs["outcome"] != "timeout" {
+					t.Fatalf("expected timeout outcome, got %+v", sp.endAttrs)
+				}
+			}
+		}
+		if runs != 1 || turns != 2 || tools != 1 {
+			t.Fatalf("unexpected span counts: run=%d turn=%d tool=%d", runs, turns, tools)
+		}
+	})
+
+	t.Run("shared run skips agent.run and ends spans on fatal tool error", func(t *testing.T) {
+		ss := &recordingSpanStarter{}
+		prov := newStubProvider("oai", llmclient.ProviderKindOpenAI)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+			return &llmclient.LlmResponse{
+				Content: []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "t1", Name: "boom", Input: map[string]any{}}}, FinishReason: llmclient.FinishReasonToolUse{}, ModelID: req.Model,
+			}, nil
+		}
+		boom := funcTool{
+			def: llmclient.ToolDefinition{Name: "boom", Description: "boom", InputSchema: map[string]any{"type": "object"}},
+			fn: func(_ context.Context, _ json.RawMessage) (agentloops.ToolOutput, error) {
+				return agentloops.ToolOutput{}, errors.New("fatal infra")
+			},
+		}
+		sharedCtx := agentloops.WithSharedRun(context.Background(), agentloops.SharedRun{
+			RunID: "run-span-2", Tracker: agentloops.NewBudgetTracker(agentloops.Budget{MaxTurns: 2}), SpanStarter: ss,
+		})
+		res := agentloops.RunLoop(sharedCtx, agentloops.LoopConfig{
+			Name: "shared-span", SingleProvider: prov, TurnSelector: agentloops.StaticTurn("m1", 64),
+			Tools: []agentloops.Tool{boom}, Budget: agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "run-span-2", Prompt: agentloops.Prompt{Task: "go"}})
+		if res.StopReason != agentloops.StopError {
+			t.Fatalf("expected StopError, got %s", res.StopReason)
+		}
+		for _, sp := range ss.spans {
+			if !sp.ended {
+				t.Fatalf("span %q not ended on fatal tool error", sp.name)
+			}
+			if sp.name == "agent.run" {
+				t.Fatal("shared RunLoop must not open a second agent.run span")
+			}
+		}
+	})
+}

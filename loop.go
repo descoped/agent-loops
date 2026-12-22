@@ -204,7 +204,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		var stopLoop bool
 		func() {
 			turnCtx, endTurnSpan := startSpan(gctx, spans, "agent.turn", map[string]any{
-				"loop": cfg.Name, "turn": turn, "phase": string(phase), "role": target.ModelOrAlias, "is_checker": isChecker, "clamped_max_tokens": clamped,
+				"loop": cfg.Name, "turn": turn, "phase": string(phase), "target": target.ModelOrAlias, "is_checker": isChecker, "clamped_max_tokens": clamped,
 			})
 			var turnErr error
 			var turnEndAttrs map[string]any
@@ -464,9 +464,7 @@ func extractArtifact(resp *llmclient.LlmResponse, schema *ArtifactSchema, coerce
 	format := cmp.Or(strings.TrimSpace(schema.Format), "json")
 	var probe map[string]any
 	if json.Unmarshal(raw, &probe) == nil {
-		if c, ok := probe["content"].(string); ok && !slices.ContainsFunc(slices.Collect(maps.Keys(probe)), func(k string) bool {
-			return k != "content" && k != "citations" && k != "metadata" && k != "format"
-		}) {
+		if c, ok := probe["content"].(string); ok && onlyArtifactKeys(probe) {
 			var art Artifact
 			_ = json.Unmarshal(raw, &art)
 			art.Content, art.Format = c, format
@@ -474,6 +472,15 @@ func extractArtifact(resp *llmclient.LlmResponse, schema *ArtifactSchema, coerce
 		}
 	}
 	return StopCompleted, Artifact{Format: format, Content: string(raw)}, nil
+}
+
+func onlyArtifactKeys(m map[string]any) bool {
+	for k := range m {
+		if k != "content" && k != "citations" && k != "metadata" && k != "format" {
+			return false
+		}
+	}
+	return true
 }
 
 func hasOpaqueBlocks(msgs []llmclient.Message) bool {

@@ -33,10 +33,13 @@ func (t *BudgetTracker) Usage() Usage {
 func (t *BudgetTracker) RecordTurn(u llmclient.TokenUsage) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.usage.InputTokens, t.usage.CachedInputTokens, t.usage.OutputTokens, t.usage.Turns = t.usage.InputTokens+u.InputTokens, t.usage.CachedInputTokens+u.CachedTokens, t.usage.OutputTokens+u.OutputTokens, t.usage.Turns+1
+	t.usage.InputTokens += u.InputTokens
+	t.usage.CachedInputTokens += u.CachedTokens
+	t.usage.OutputTokens += u.OutputTokens
 	if u.WebSearchRequests != nil {
 		t.usage.WebSearchRequests += *u.WebSearchRequests
 	}
+	t.usage.Turns++
 }
 
 func (t *BudgetTracker) RecordToolCall() bool {
@@ -49,7 +52,11 @@ func (t *BudgetTracker) RecordToolCall() bool {
 	return true
 }
 
-func (t *BudgetTracker) RecordRevision() { t.mu.Lock(); t.usage.Revisions++; t.mu.Unlock() }
+func (t *BudgetTracker) RecordRevision() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.usage.Revisions++
+}
 
 func (t *BudgetTracker) RecordMedia(bytes int) bool {
 	t.mu.Lock()
@@ -186,7 +193,14 @@ func StartGuard(ctx context.Context, b Budget, ks KillSwitch) (context.Context, 
 		})
 	}
 	var once sync.Once
-	stop := func() { once.Do(func() { close(stopCh); cancelCause(nil); wg.Wait(); cancelTimeout() }) }
+	stop := func() {
+		once.Do(func() {
+			close(stopCh)
+			cancelCause(nil)
+			wg.Wait()
+			cancelTimeout()
+		})
+	}
 	return guardCtx, cancelCause, stop
 }
 

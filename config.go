@@ -110,9 +110,9 @@ func validateRouterConfig(cfg RouterConfig) error {
 		if role.ReasoningEffort != "" && !role.ReasoningEffort.IsValid() {
 			return fmt.Errorf("role %q has invalid reasoning_effort %q", name, role.ReasoningEffort)
 		}
-		for _, fb := range role.Fallback {
+		for i, fb := range role.Fallback {
 			if strings.TrimSpace(fb) == "" {
-				return fmt.Errorf("role %q fallback must not be empty", name)
+				return fmt.Errorf("role %q fallback[%d] must not be empty", name, i)
 			}
 		}
 	}

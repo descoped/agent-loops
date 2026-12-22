@@ -43,7 +43,13 @@ func NewRouter(cfg RouterConfig, creds map[string]*llmclient.ProviderCredential,
 	if err := validateRouterConfig(cfg); err != nil {
 		return nil, err
 	}
-	r := &Router{cfg: cfg, providers: make(map[string]llmclient.LlmProvider, len(cfg.Profiles)), sink: sink, runID: runID, obs: &routerObserver{sink: sink, runID: runID, ext: cfg.Observer}}
+	r := &Router{
+		cfg:       cfg,
+		providers: make(map[string]llmclient.LlmProvider, len(cfg.Profiles)),
+		sink:      sink,
+		runID:     runID,
+		obs:       &routerObserver{sink: sink, runID: runID, ext: cfg.Observer},
+	}
 	ok := false
 	defer func() {
 		if !ok {

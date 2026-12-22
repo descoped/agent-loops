@@ -331,7 +331,7 @@ func safeStartAttrs(name string, m map[string]any) []attribute.KeyValue {
 		out = append(out,
 			attribute.Int64("agent.turn.index", int64Attr(m, "turn")),
 			attribute.String("agent.turn.phase", strAttr(m, "phase")),
-			attribute.String("agent.turn.role", strAttr(m, "role")),
+			attribute.String("agent.turn.target", strAttr(m, "target")),
 			attribute.Bool("agent.turn.is_checker", boolAttr(m, "is_checker")),
 			attribute.Int64("agent.turn.clamped_max_tokens", int64Attr(m, "clamped_max_tokens")),
 		)

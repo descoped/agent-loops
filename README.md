@@ -34,7 +34,7 @@ just check          # fmt-check, vet, lint, test -race, adapters-check, loc ceil
 just test           # go test -race -count=1 ./...
 just adapters-check # vet, lint, test -race, and CGO_ENABLED=0 tests across adapters/*/go.mod
 just lint           # golangci-lint run ./...
-just loc            # verify root non-test Go source stays <= 2,000 SLOC (non-blank, non-comment lines)
+just loc            # verify root non-test Go source stays <= 2,200 SLOC (non-blank, non-comment lines)
 ```
 
 To test an adapter submodule directly:

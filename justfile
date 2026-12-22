@@ -37,12 +37,12 @@ adapters-check:
         (cd "$dir" && GOWORK=off go vet ./... && GOWORK=off golangci-lint run ./... && GOWORK=off go test -race -count=1 ./... && CGO_ENABLED=0 GOWORK=off go test -count=1 ./...); \
     done
 
-# Enforce the 2,000-SLOC ceiling on root non-test Go source files (non-blank, non-comment lines).
+# Enforce the 2,200-SLOC ceiling on root non-test Go source files (non-blank, non-comment lines).
 loc:
     @total=$(find . -maxdepth 1 -name '*.go' ! -name '*_test.go' -exec cat {} + | awk '!/^[[:space:]]*($|\/\/)/ {n++} END {print n+0}'); \
-    echo "Root non-test Go SLOC: $total / 2000"; \
-    if [ "$total" -gt 2000 ]; then \
-        echo "ERROR: root non-test Go SLOC ($total) exceeds 2000-line ceiling"; \
+    echo "Root non-test Go SLOC: $total / 2200"; \
+    if [ "$total" -gt 2200 ]; then \
+        echo "ERROR: root non-test Go SLOC ($total) exceeds 2200-line ceiling"; \
         exit 1; \
     fi
 

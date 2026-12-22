@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Minimal zero-dependency `SpanStarter` context-parenting hook in core (`LoopConfig.SpanStarter`, `SharedRun.SpanStarter`) plus optional pure-Go OpenTelemetry adapter submodule (`adapters/otel`: bridges `agent.run`/`revision`/`turn`/`tool`/`verify`/`claim` spans and low-cardinality `io.descoped.agent_loops.*` metrics with `github.com/descoped/llm-client/otel/go v0.2.0`, zero metric double-counting, companion Grafana dashboard).
+- Minimal zero-dependency `SpanStarter` context-parenting hook in core (`LoopConfig.SpanStarter`, `SharedRun.SpanStarter`; `OnChunk` now receives the turn span context) plus optional pure-Go OpenTelemetry adapter submodule (`adapters/otel`: bridges `agent.run`/`revision`/`turn`/`tool`/`verify`/`claim` spans and low-cardinality `io.descoped.agent_loops.*` metrics with `github.com/descoped/llm-client/otel/go v0.2.0`, zero metric double-counting, companion Grafana dashboard).
 - `RouterConfig.Observer` for synchronous context-preserving `llmclient.LlmObserver` fan-out (with panic isolation) alongside `TraceSink`, context-scoped reusable `Router` support (`RunID`, `ThreadID`, and `TraceSink` resolved from `SharedRunFromContext`), enriched `TraceRouteFallback` diagnostics (`rate_limit_reason`, `retry_after_seconds`, `http_status`, `timeout_phase`), and same-profile skipping on `RateLimitReasonQuota`.
 - Mechanical budget caps for server-side web searches (`Budget.MaxWebSearchRequests`, checked between authoring turns while preserving the checker reserve and stopping authoring with `StopMaxTokens`) and encoded tool media outputs (`Budget.MaxToolMediaBytes`, `Budget.MaxTotalMediaBytes`, `Budget.MaxMediaBlocksPerTurn`, plus `Usage.MediaBytes`), failing closed with `IsError: true` instead of truncating binary payloads, refusing media when `ToolOutput.IsError` is true or a block/source is unsupported/nil, and recording media counts/bytes on `TraceToolEnd`.
 - Initial Go 1.26+ repository foundation, `justfile`, `golangci-lint` configuration, and GitHub Actions CI and review workflows.
@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Offline/live local code maintenance example (`examples/local_code_maintenance`) demonstrating isolated git worktree edits, `run_command` verification, read-only git Checker inspection, CAS `ApprovalCheckpoint` persistence, RFC 8785 cassette replay, and `--live` streaming mode.
 
 ### Changed
+- Recalibrated the root `loc` ceiling in `justfile` and CI from 2,000 to 2,200 non-blank, non-comment SLOC (per approved v0.2 product plan) so `llm-client v0.2.0` media/web-search caps, multi-observer/reusable `Router`, `SpanStarter`, `ContainerID`, and multimodal `Prompt` stay clear and readable without compressing code into one-liners.
 - Moved host-only lifecycle helpers (`ClaimRun`, `ApprovalCheckpoint`, `HashArtifact`, `CheckResume`) into `lifecycle/` and declarative JSON turn scheduling (`LoopData`, `TurnSchedule`, `TurnRule`) into `schedule/`, exporting `Budget.Validate()` and reclaiming ~190 SLOC of root headroom while keeping the root module well under the 2,000-SLOC ceiling.
 
 ### Fixed
