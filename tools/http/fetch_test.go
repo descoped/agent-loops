@@ -3,6 +3,7 @@ package httptool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -463,5 +464,208 @@ func TestFetchHappyPathHostAllowlistTruncationAndMethods(t *testing.T) {
 	out, err = tool.Execute(context.Background(), rawPost)
 	if err != nil || !out.IsError {
 		t.Fatalf("expected POST method to be rejected, got out=%+v err=%v", out, err)
+	}
+}
+
+func TestHeaderProviderRequiresAllowedHosts(t *testing.T) {
+	_, err := NewFetchTool(WithHeaderProvider(func(_ context.Context, _ string) (http.Header, error) {
+		return http.Header{"Authorization": {"Bearer secret-token"}}, nil
+	}))
+	if err == nil {
+		t.Fatal("NewFetchTool(WithHeaderProvider) without WithAllowedHosts succeeded, want error")
+	}
+}
+
+func TestHeaderProviderInjectionValidationAndRedirectStripping(t *testing.T) {
+	const secretToken = "ghp_super_secret_token_value"
+
+	var targetAuth, targetCustom, targetHostSeen string
+	var targetFinalAuth, targetFinalCustom string
+	var targetFinalReached bool
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/hop":
+			targetAuth = r.Header.Get("Authorization")
+			targetCustom = r.Header.Get("X-Custom-Token")
+			http.Redirect(w, r, "/final", http.StatusFound)
+		case "/final":
+			targetFinalReached = true
+			targetFinalAuth = r.Header.Get("Authorization")
+			targetFinalCustom = r.Header.Get("X-Custom-Token")
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("target final ok"))
+		default:
+			targetAuth = r.Header.Get("Authorization")
+			targetCustom = r.Header.Get("X-Custom-Token")
+			targetHostSeen = r.Host
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("target ok"))
+		}
+	}))
+	defer targetSrv.Close()
+
+	var bounceSrv *httptest.Server
+	var sameOriginAuth, sameOriginCustom string
+	var bounceBackAuth, bounceBackCustom string
+	var bounceBackReached bool
+	originSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth":
+			if r.Header.Get("Authorization") != "Bearer "+secretToken || r.Header.Get("X-Custom-Token") != "custom-secret" {
+				http.Error(w, "missing auth", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/redir-same":
+			http.Redirect(w, r, "/same-final", http.StatusFound)
+		case "/same-final":
+			sameOriginAuth = r.Header.Get("Authorization")
+			sameOriginCustom = r.Header.Get("X-Custom-Token")
+			_, _ = w.Write([]byte("same ok"))
+		case "/redir-cross":
+			http.Redirect(w, r, targetSrv.URL+"/landed", http.StatusFound)
+		case "/redir-cross-chain":
+			http.Redirect(w, r, targetSrv.URL+"/hop", http.StatusFound)
+		case "/redir-bounce":
+			http.Redirect(w, r, bounceSrv.URL+"/back", http.StatusFound)
+		case "/bounce-target":
+			bounceBackReached = true
+			bounceBackAuth = r.Header.Get("Authorization")
+			bounceBackCustom = r.Header.Get("X-Custom-Token")
+			_, _ = w.Write([]byte("bounced"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer originSrv.Close()
+
+	bounceSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, originSrv.URL+"/bounce-target", http.StatusFound)
+	}))
+	defer bounceSrv.Close()
+
+	originURL, _ := url.Parse(originSrv.URL)
+	targetURL, _ := url.Parse(targetSrv.URL)
+	bounceURL, _ := url.Parse(bounceSrv.URL)
+
+	var seenHosts []string
+	tool, err := NewFetchTool(
+		WithAllowHTTPForTesting(true),
+		WithAllowLoopbackForTesting(true),
+		WithMaxRedirects(3),
+		WithAllowedHosts(originURL.Host, targetURL.Host, bounceURL.Host),
+		WithHeaderProvider(func(_ context.Context, host string) (http.Header, error) {
+			seenHosts = append(seenHosts, host)
+			return http.Header{
+				"Authorization":  {"Bearer " + secretToken},
+				"X-Custom-Token": {"custom-secret"},
+				"Accept":         {"application/vnd.github+json"},
+			}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewFetchTool: %v", err)
+	}
+
+	// Happy path: headers attached to allowlisted host, normalized host passed to provider.
+	rawAuth, _ := json.Marshal(map[string]any{"url": originSrv.URL + "/auth"})
+	out, err := tool.Execute(context.Background(), rawAuth)
+	if err != nil || out.IsError {
+		t.Fatalf("GET /auth failed: out=%+v err=%v", out, err)
+	}
+	if len(seenHosts) != 1 || seenHosts[0] != strings.ToLower(originURL.Hostname()) {
+		t.Fatalf("HeaderProvider hosts = %v, want [%q]", seenHosts, strings.ToLower(originURL.Hostname()))
+	}
+	if strings.Contains(out.Content, secretToken) {
+		t.Fatalf("tool output leaked secret token: %q", out.Content)
+	}
+
+	// Same-origin redirect preserves injected headers.
+	rawSame, _ := json.Marshal(map[string]any{"url": originSrv.URL + "/redir-same"})
+	out, err = tool.Execute(context.Background(), rawSame)
+	if err != nil || out.IsError {
+		t.Fatalf("GET /redir-same failed: out=%+v err=%v", out, err)
+	}
+	if sameOriginAuth != "Bearer "+secretToken || sameOriginCustom != "custom-secret" {
+		t.Fatalf("same-origin redirect dropped headers: auth=%q custom=%q", sameOriginAuth, sameOriginCustom)
+	}
+
+	// Cross-origin redirect (different port on 127.0.0.1) MUST strip all injected headers.
+	rawCross, _ := json.Marshal(map[string]any{"url": originSrv.URL + "/redir-cross"})
+	out, err = tool.Execute(context.Background(), rawCross)
+	if err != nil || out.IsError {
+		t.Fatalf("GET /redir-cross failed: out=%+v err=%v", out, err)
+	}
+	if targetHostSeen == "" {
+		t.Fatal("expected cross-origin redirect to reach targetSrv")
+	}
+	if targetAuth != "" || targetCustom != "" {
+		t.Fatalf("cross-origin redirect leaked headers: auth=%q custom=%q", targetAuth, targetCustom)
+	}
+
+	// Two-hop cross-origin redirect chain (A -> B/hop -> B/final) MUST strip all
+	// injected headers on B/final too (even though net/http re-copies A's headers).
+	rawChain, _ := json.Marshal(map[string]any{"url": originSrv.URL + "/redir-cross-chain"})
+	out, err = tool.Execute(context.Background(), rawChain)
+	if err != nil || out.IsError {
+		t.Fatalf("GET /redir-cross-chain failed: out=%+v err=%v", out, err)
+	}
+	if !targetFinalReached {
+		t.Fatal("expected two-hop chain to reach targetSrv /final")
+	}
+	if targetFinalAuth != "" || targetFinalCustom != "" {
+		t.Fatalf("two-hop cross-origin chain leaked headers at B/final: auth=%q custom=%q", targetFinalAuth, targetFinalCustom)
+	}
+
+	// Two-hop cross-origin bounce (A -> B -> A) MUST NOT re-attach A's injected
+	// headers after passing through an untrusted intermediate origin B.
+	rawBounce, _ := json.Marshal(map[string]any{"url": originSrv.URL + "/redir-bounce"})
+	out, err = tool.Execute(context.Background(), rawBounce)
+	if err != nil || out.IsError {
+		t.Fatalf("GET /redir-bounce failed: out=%+v err=%v", out, err)
+	}
+	if !bounceBackReached {
+		t.Fatal("expected A -> B -> A bounce redirect to reach originSrv /bounce-target")
+	}
+	if bounceBackAuth != "" || bounceBackCustom != "" {
+		t.Fatalf("cross-origin A -> B -> A bounce leaked headers: auth=%q custom=%q", bounceBackAuth, bounceBackCustom)
+	}
+
+	// Provider attempting to override Host header fails closed.
+	badHostTool, err := NewFetchTool(
+		WithAllowHTTPForTesting(true),
+		WithAllowLoopbackForTesting(true),
+		WithAllowedHosts(originURL.Host),
+		WithHeaderProvider(func(_ context.Context, _ string) (http.Header, error) {
+			return http.Header{"host": {"evil.example.com"}}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewFetchTool badHost: %v", err)
+	}
+	out, err = badHostTool.Execute(context.Background(), rawAuth)
+	if err != nil || !out.IsError || !strings.Contains(out.Content, "Host") {
+		t.Fatalf("expected Host override refusal, got out=%+v err=%v", out, err)
+	}
+
+	// Provider error must NOT leak raw error string (which may carry secrets).
+	errTool, err := NewFetchTool(
+		WithAllowHTTPForTesting(true),
+		WithAllowLoopbackForTesting(true),
+		WithAllowedHosts(originURL.Host),
+		WithHeaderProvider(func(_ context.Context, _ string) (http.Header, error) {
+			return nil, errors.New("vault fetch failed for " + secretToken)
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewFetchTool errTool: %v", err)
+	}
+	out, err = errTool.Execute(context.Background(), rawAuth)
+	if err != nil || !out.IsError {
+		t.Fatalf("expected DomainError on provider failure, got out=%+v err=%v", out, err)
+	}
+	if strings.Contains(out.Content, secretToken) {
+		t.Fatalf("HeaderProvider error leaked secret into tool output: %q", out.Content)
 	}
 }

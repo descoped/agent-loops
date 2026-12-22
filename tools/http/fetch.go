@@ -70,6 +70,15 @@ var blockedPrefixes = []netip.Prefix{
 // Option configures the http_fetch tool.
 type Option func(*fetchConfig)
 
+// HeaderProvider returns host-managed HTTP headers (such as Authorization or
+// vendor API version headers) for a validated, allowlisted target hostname.
+// The host argument is the normalized lowercase hostname without port or
+// trailing dot (for example "api.github.com").
+//
+// Returned header values are attached immediately before dispatch and never
+// enter LLM context, tool outputs, or error messages.
+type HeaderProvider func(ctx context.Context, host string) (http.Header, error)
+
 type allowedHostEntry struct {
 	raw     string
 	hasPort bool
@@ -82,9 +91,12 @@ type fetchConfig struct {
 	allowedHostsRaw         []string
 	allowlistSet            bool
 	userAgent               string
+	headerProvider          HeaderProvider
 	allowHTTPForTesting     bool
 	allowLoopbackForTesting bool
 }
+
+type injectedHeadersContextKey struct{}
 
 // WithTimeout sets the per-request timeout.
 func WithTimeout(d time.Duration) Option {
@@ -120,6 +132,18 @@ func WithAllowedHosts(hosts ...string) Option {
 func WithUserAgent(ua string) Option {
 	return func(c *fetchConfig) {
 		c.userAgent = ua
+	}
+}
+
+// WithHeaderProvider injects host-managed HTTP headers for allowlisted hosts
+// immediately before dispatch. NewFetchTool fails closed if WithHeaderProvider
+// is configured without WithAllowedHosts.
+//
+// Any injected headers (along with Authorization, Proxy-Authorization, Cookie,
+// and Cookie2) are automatically stripped on cross-origin redirects.
+func WithHeaderProvider(fn HeaderProvider) Option {
+	return func(c *fetchConfig) {
+		c.headerProvider = fn
 	}
 }
 
@@ -181,6 +205,9 @@ func NewFetchTool(opts ...Option) (agentloops.Tool, error) {
 	}
 	if cfg.maxRedirects < 0 {
 		return nil, errors.New("maxRedirects must be non-negative")
+	}
+	if cfg.headerProvider != nil && !cfg.allowlistSet {
+		return nil, errors.New("WithHeaderProvider requires WithAllowedHosts")
 	}
 
 	var allowlist []allowedHostEntry
@@ -275,6 +302,9 @@ func (f *fetcher) buildHTTPClient() *http.Client {
 			if err := f.validateURL(req.URL); err != nil {
 				return &blockedError{msg: fmt.Sprintf("blocked redirect target: %s", err.Error())}
 			}
+			if len(via) > 0 && !allSameOrigin(via, req.URL) {
+				stripSensitiveRedirectHeaders(req)
+			}
 			return nil
 		},
 	}
@@ -307,6 +337,12 @@ func (f *fetcher) fetch(ctx context.Context, in fetchInput) (FetchResult, error)
 	}
 	if f.cfg.userAgent != "" {
 		req.Header.Set("User-Agent", f.cfg.userAgent)
+	}
+	if f.cfg.headerProvider != nil {
+		req, err = f.applyInjectedHeaders(ctx, req, parsed)
+		if err != nil {
+			return FetchResult{}, err
+		}
 	}
 
 	resp, err := f.client.Do(req)
@@ -452,6 +488,85 @@ func isBlockedIP(ip netip.Addr, allowLoopback bool) bool {
 		}
 	}
 	return false
+}
+
+func (f *fetcher) applyInjectedHeaders(ctx context.Context, req *http.Request, parsed *url.URL) (*http.Request, error) {
+	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	hdrs, err := f.cfg.headerProvider(ctx, host)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		// Never leak provider error details, which could contain secret material.
+		return nil, agentloops.DomainError("host header provider failed")
+	}
+	if len(hdrs) == 0 {
+		return req, nil
+	}
+	injected := make([]string, 0, len(hdrs))
+	for k, vals := range hdrs {
+		if strings.TrimSpace(k) == "" {
+			return nil, agentloops.DomainError("host header provider returned empty header name")
+		}
+		ck := http.CanonicalHeaderKey(k)
+		if ck == "Host" {
+			return nil, agentloops.DomainError("host header provider cannot override Host header")
+		}
+		req.Header.Del(ck)
+		for _, v := range vals {
+			req.Header.Add(ck, v)
+		}
+		injected = append(injected, ck)
+	}
+	return req.WithContext(context.WithValue(req.Context(), injectedHeadersContextKey{}, injected)), nil
+}
+
+func allSameOrigin(via []*http.Request, target *url.URL) bool {
+	if len(via) == 0 {
+		return true
+	}
+	origin := via[0].URL
+	for _, prev := range via[1:] {
+		if !sameOrigin(origin, prev.URL) {
+			return false
+		}
+	}
+	return sameOrigin(origin, target)
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(effectiveHostPort(a), effectiveHostPort(b))
+}
+
+func effectiveHostPort(u *url.URL) string {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	}
+	if port == "" {
+		return host
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func stripSensitiveRedirectHeaders(req *http.Request) {
+	for _, k := range []string{"Authorization", "Proxy-Authorization", "Cookie", "Cookie2"} {
+		req.Header.Del(k)
+	}
+	if injected, ok := req.Context().Value(injectedHeadersContextKey{}).([]string); ok {
+		for _, k := range injected {
+			req.Header.Del(k)
+		}
+	}
 }
 
 func trimIncompleteUTF8(b []byte) []byte {
