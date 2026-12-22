@@ -2,6 +2,7 @@ package schedule_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	agentloops "github.com/descoped/agent-loops"
@@ -38,9 +39,10 @@ func TestParseLoopDataAndTurnSchedule(t *testing.T) {
 		t.Fatalf("unexpected revision target: %+v err=%v", tRev, err)
 	}
 
-	// Unknown field and trailing JSON token rejected.
-	if _, err := schedule.ParseLoopData([]byte(`{"unknown":1}`)); err == nil {
-		t.Fatal("expected error on unknown field")
+	// Unknown field on an otherwise valid document and trailing JSON token rejected.
+	withUnknown := strings.Replace(validLoop, `"name": "digest",`, `"name": "digest", "unknown": 1,`, 1)
+	if _, err := schedule.ParseLoopData([]byte(withUnknown)); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("expected unknown field error, got %v", err)
 	}
 	if _, err := schedule.ParseLoopData([]byte(validLoop + ` {}`)); err == nil {
 		t.Fatal("expected error on trailing JSON token")

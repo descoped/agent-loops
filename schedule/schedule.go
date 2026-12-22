@@ -81,6 +81,8 @@ func ParseLoopData(data []byte) (LoopData, error) {
 }
 
 // DecodeLoopData strictly decodes and validates LoopData from r.
+// Strict decoding rules (DisallowUnknownFields + rejecting trailing tokens) match
+// root decodeStrictJSON.
 func DecodeLoopData(r io.Reader) (LoopData, error) {
 	var ld LoopData
 	dec := json.NewDecoder(r)
