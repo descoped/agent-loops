@@ -220,6 +220,35 @@ func (r *Router) RoleConfig(role string) (RoleConfig, bool) {
 	return rc, ok
 }
 
+// Profiles returns a shallow copy of the router's configured provider profiles.
+func (r *Router) Profiles() []*llmclient.ProviderProfile { return slices.Clone(r.cfg.Profiles) }
+
+// Catalog returns a copy of the router's configured model catalog.
+func (r *Router) Catalog() []llmclient.ModelSpec {
+	out := slices.Clone(r.cfg.Catalog)
+	for i := range out {
+		out[i].Aliases = slices.Clone(out[i].Aliases)
+		out[i].SupportedReasoning = slices.Clone(out[i].SupportedReasoning)
+	}
+	return out
+}
+
+// Provider returns the LlmProvider bound to profileID, if configured.
+func (r *Router) Provider(profileID string) (llmclient.LlmProvider, bool) {
+	p, ok := r.providers[profileID]
+	return p, ok
+}
+
+// Roles returns a copy of the router's configured role definitions.
+func (r *Router) Roles() map[string]RoleConfig {
+	out := make(map[string]RoleConfig, len(r.cfg.Roles))
+	for k, v := range r.cfg.Roles {
+		v.Fallback = slices.Clone(v.Fallback)
+		out[k] = v
+	}
+	return out
+}
+
 // CheckerRole returns the configured checker role name (default "checker").
 func (r *Router) CheckerRole() string { return r.cfg.EffectiveCheckerRole() }
 
