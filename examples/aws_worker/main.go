@@ -9,11 +9,13 @@
 //     StopInterrupted (exit code 6).
 //
 // For offline execution without credentials, this example uses an in-memory
-// StateStore and a deterministic local LlmProvider stub. In production on AWS,
-// swap the memory store/sink/killswitch for adapters/s3 (NewStateStore,
-// NewTraceSink, NewKillSwitch) and wire agentloops.NewRouter with credentials
-// from AWS Secrets Manager environment variables plus adapters/otel for OTLP
-// telemetry.
+// StateStore (which provides per-warm-container idempotency only, not
+// cross-container deduplication) and a deterministic local LlmProvider stub so
+// arbitrary Lambda event payloads can be tested without cassette digest
+// coupling. In production on AWS, swap the memory store/sink/killswitch for
+// adapters/s3 (NewStateStore, NewTraceSink, NewKillSwitch) and wire
+// agentloops.NewRouter with credentials from AWS Secrets Manager environment
+// variables plus adapters/otel for OTLP telemetry.
 package main
 
 import (
@@ -128,11 +130,17 @@ func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (wo
 	}
 
 	// Idempotent CAS run claim prevents duplicate triggers from burning tokens.
+	// Note: ClaimRun holds a TTL-bounded lease; choose TTL carefully if failed or
+	// interrupted runs should be retried quickly (or pair with a separate
+	// completion marker in StateStore for production workflows).
 	_, err := lifecycle.ClaimRun(ctx, w.stateStore, ev.RunKey, runID, 10*time.Minute, nil)
 	if errors.Is(err, lifecycle.ErrClaimed) {
 		return workerOutput{RunKey: ev.RunKey, StopReason: agentloops.StopShortCircuited}, nil
 	}
 	if err != nil {
+		if reason, ok := agentloops.StopReasonFromContext(ctx); ok {
+			return workerOutput{RunKey: ev.RunKey, StopReason: reason}, nil
+		}
 		return workerOutput{}, fmt.Errorf("claim run: %w", err)
 	}
 
@@ -167,7 +175,11 @@ func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (wo
 			}},
 		},
 	})
-	if res.Err != nil {
+	// RunLoop populates res.Err alongside non-error StopReasons such as
+	// StopInterrupted, StopKillSwitched, and StopMaxTokens; treat only StopError
+	// as an unhandled error so Fargate exits with StopReason.ExitCode() (e.g. 6
+	// for StopInterrupted) and Lambda returns a structured stop_reason response.
+	if res.StopReason == agentloops.StopError {
 		return workerOutput{}, res.Err
 	}
 
@@ -180,14 +192,14 @@ func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (wo
 	}, nil
 }
 
-func main() {
+func run() int {
 	w, err := newOfflineWorker()
 	if err != nil {
 		if awslambda.IsLambdaRuntime() {
 			_ = awslambda.ReportInitError(context.Background(), err)
 		}
 		fmt.Fprintf(os.Stderr, "init worker: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	defer func() { _ = w.close() }()
 
@@ -208,23 +220,36 @@ func main() {
 			}
 			return json.Marshal(out)
 		})
-		if err != nil && !errors.Is(err, context.Canceled) {
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, agentloops.ErrInterrupted) {
 			fmt.Fprintf(os.Stderr, "lambda runtime: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
-		return
+		return 0
 	}
 
 	// ECS Fargate Spot / local CLI one-shot mode.
-	out, err := w.handleTask(ctx, "fargate-run-1", taskEvent{
-		RunKey: "daily-2026-12-22",
+	now := time.Now().UTC()
+	runID := os.Getenv("RUN_ID")
+	if runID == "" {
+		runID = "fargate-" + now.Format("20060102T150405Z")
+	}
+	runKey := os.Getenv("RUN_KEY")
+	if runKey == "" {
+		runKey = "daily-" + now.Format("2006-01-02")
+	}
+	out, err := w.handleTask(ctx, runID, taskEvent{
+		RunKey: runKey,
 		Task:   "Summarize repository maintenance status.",
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "run task: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	enc, _ := json.MarshalIndent(out, "", "  ")
 	fmt.Println(string(enc))
-	os.Exit(out.StopReason.ExitCode())
+	return out.StopReason.ExitCode()
+}
+
+func main() {
+	os.Exit(run())
 }

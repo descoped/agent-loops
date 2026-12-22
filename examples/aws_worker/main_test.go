@@ -46,6 +46,54 @@ func TestAWSWorkerFargateModeAndIdempotentClaim(t *testing.T) {
 	if dup.StopReason != agentloops.StopShortCircuited || dup.Tokens != 0 {
 		t.Fatalf("expected StopShortCircuited with 0 tokens, got %+v", dup)
 	}
+
+	// Interrupted context before ClaimRun (e.g. tight Lambda deadline or SIGTERM)
+	// returns StopInterrupted with ExitCode 6 instead of turning into an error.
+	intCtx, cancel := context.WithCancelCause(context.Background())
+	cancel(agentloops.ErrInterrupted)
+	interrupted, err := w.handleTask(intCtx, "fargate-3", taskEvent{
+		RunKey: "repo-sweep-interrupted",
+		Task:   "Check alerts.",
+	})
+	if err != nil {
+		t.Fatalf("handleTask(interrupted) returned error: %v", err)
+	}
+	if interrupted.StopReason != agentloops.StopInterrupted || interrupted.StopReason.ExitCode() != 6 {
+		t.Fatalf("interrupted = (%q, exit %d), want (%q, exit 6)", interrupted.StopReason, interrupted.StopReason.ExitCode(), agentloops.StopInterrupted)
+	}
+
+	// Interrupted mid-RunLoop (after ClaimRun succeeds, inside Dispatch) also returns
+	// StopInterrupted with ExitCode 6.
+	midCtx, midCancel := context.WithCancelCause(context.Background())
+	defer midCancel(nil)
+	w.stateStore = &cancelingStateStore{inner: w.stateStore, onSave: func() { midCancel(agentloops.ErrInterrupted) }}
+	midInterrupted, err := w.handleTask(midCtx, "fargate-4", taskEvent{
+		RunKey: "repo-sweep-mid-interrupted",
+		Task:   "Check alerts.",
+	})
+	if err != nil {
+		t.Fatalf("handleTask(mid-interrupted) returned error: %v", err)
+	}
+	if midInterrupted.StopReason != agentloops.StopInterrupted || midInterrupted.StopReason.ExitCode() != 6 {
+		t.Fatalf("mid-interrupted = (%q, exit %d), want (%q, exit 6)", midInterrupted.StopReason, midInterrupted.StopReason.ExitCode(), agentloops.StopInterrupted)
+	}
+}
+
+type cancelingStateStore struct {
+	inner  agentloops.StateStore
+	onSave func()
+}
+
+func (c *cancelingStateStore) Load(ctx context.Context, key string) (agentloops.Document, error) {
+	return c.inner.Load(ctx, key)
+}
+
+func (c *cancelingStateStore) Save(ctx context.Context, doc agentloops.Document) (string, error) {
+	ver, err := c.inner.Save(ctx, doc)
+	if err == nil && c.onSave != nil {
+		c.onSave()
+	}
+	return ver, err
 }
 
 func TestAWSWorkerLambdaWarmReuseMode(t *testing.T) {

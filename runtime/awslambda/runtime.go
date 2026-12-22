@@ -48,6 +48,10 @@ const (
 )
 
 // Invocation holds metadata and raw JSON payload for a single Lambda event.
+//
+// Run intentionally surfaces Lambda-Runtime-Trace-Id in TraceID without mutating
+// process-global _X_AMZN_TRACE_ID environment state so invocations stay
+// race-free; callers integrating with AWS X-Ray can propagate TraceID directly.
 type Invocation struct {
 	RequestID          string
 	Deadline           time.Time
@@ -57,6 +61,9 @@ type Invocation struct {
 }
 
 // Handler processes one Lambda invocation and returns a JSON response payload.
+// Returned error messages are sent to the Lambda Runtime API /error endpoint
+// (and CloudWatch/invokers), so handlers are responsible for scrubbing any
+// sensitive values from returned errors.
 type Handler func(ctx context.Context, inv Invocation) ([]byte, error)
 
 // Option configures Run and ReportInitError.
@@ -173,12 +180,12 @@ func Run(ctx context.Context, handler Handler, opts ...Option) error {
 
 	for count := 0; cfg.maxInvocations == 0 || count < cfg.maxInvocations; count++ {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return context.Cause(ctx)
 		}
 		inv, tooLarge, err := fetchNext(ctx, cfg.client, baseURL, cfg.maxPayloadBytes)
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return context.Cause(ctx)
 			}
 			return err
 		}
@@ -200,6 +207,13 @@ func Run(ctx context.Context, handler Handler, opts ...Option) error {
 		if herr != nil {
 			if err := postRuntimeError(ctx, cfg, baseURL+"/invocation/"+url.PathEscape(inv.RequestID)+"/error",
 				"FunctionError", herr.Error()); err != nil {
+				return err
+			}
+			continue
+		}
+		if len(res) > cfg.maxPayloadBytes {
+			if err := postRuntimeError(ctx, cfg, baseURL+"/invocation/"+url.PathEscape(inv.RequestID)+"/error",
+				"Runtime.ResponseTooLarge", fmt.Sprintf("invocation response exceeded %d bytes", cfg.maxPayloadBytes)); err != nil {
 				return err
 			}
 			continue
@@ -319,7 +333,7 @@ func fetchNext(ctx context.Context, client *http.Client, baseURL string, maxByte
 		return Invocation{}, false, fmt.Errorf("awslambda: read /next body: %w", err)
 	}
 	if len(body) > maxBytes {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return inv, true, nil
 	}
 	inv.Payload = body

@@ -152,18 +152,22 @@ func TestRunPayloadLimitPanicAndInitError(t *testing.T) {
 		t.Fatalf("ReportInitError: %v", err)
 	}
 
-	// Invocation 1 triggers PayloadTooLarge; invocation 2 panics and exits Run cleanly.
-	err := Run(context.Background(), func(context.Context, Invocation) ([]byte, error) {
+	// Invocation 1 triggers PayloadTooLarge; invocation 2 triggers ResponseTooLarge;
+	// invocation 3 panics and exits Run cleanly.
+	err := Run(context.Background(), func(_ context.Context, inv Invocation) ([]byte, error) {
+		if inv.RequestID == "req-2" {
+			return []byte("0123456789abcdef"), nil
+		}
 		panic("boom")
-	}, WithAPI(apiAddr), WithMaxPayloadBytes(8), WithMaxInvocations(2))
+	}, WithAPI(apiAddr), WithMaxPayloadBytes(8), WithMaxInvocations(3))
 	if err == nil || !strings.Contains(err.Error(), "panicked") {
 		t.Fatalf("expected panic error from Run, got %v", err)
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(paths) != 3 {
-		t.Fatalf("got %d callbacks (%v), want 3", len(paths), paths)
+	if len(paths) != 4 {
+		t.Fatalf("got %d callbacks (%v), want 4", len(paths), paths)
 	}
 	if paths[0] != "/2018-06-01/runtime/init/error" || errTypes[0] != "Runtime.InitError" {
 		t.Fatalf("unexpected init error callback: %s %s", paths[0], errTypes[0])
@@ -171,8 +175,11 @@ func TestRunPayloadLimitPanicAndInitError(t *testing.T) {
 	if paths[1] != "/2018-06-01/runtime/invocation/req-1/error" || errTypes[1] != "PayloadTooLarge" {
 		t.Fatalf("unexpected payload limit callback: %s %s", paths[1], errTypes[1])
 	}
-	if paths[2] != "/2018-06-01/runtime/invocation/req-2/error" || errTypes[2] != "Runtime.HandlerPanic" {
-		t.Fatalf("unexpected panic callback: %s %s", paths[2], errTypes[2])
+	if paths[2] != "/2018-06-01/runtime/invocation/req-2/error" || errTypes[2] != "Runtime.ResponseTooLarge" {
+		t.Fatalf("unexpected response limit callback: %s %s", paths[2], errTypes[2])
+	}
+	if paths[3] != "/2018-06-01/runtime/invocation/req-3/error" || errTypes[3] != "Runtime.HandlerPanic" {
+		t.Fatalf("unexpected panic callback: %s %s", paths[3], errTypes[3])
 	}
 }
 
