@@ -16,6 +16,7 @@ ins, err := oteladapter.New(oteladapter.Options{
     MeterProvider:  mp,
 })
 routerCfg.Observer = ins.Observer()
+routerCfg.TraceContext = ins.TraceContext()
 loopCfg.SpanStarter = ins.SpanStarter()
 loopCfg.TraceSink = ins.WrapTraceSink(baseSink, loopCfg.Name)
 ```

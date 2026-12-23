@@ -3,6 +3,7 @@ package agentloops
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,14 +25,18 @@ type RouterConfig struct {
 	// Observer attaches an optional external llmclient.LlmObserver (for example, llmclient/otel/go)
 	// invoked synchronously with the caller's context alongside any TraceSink.
 	Observer llmclient.LlmObserver `json:"-"`
+	// TraceContext optionally supplies W3C traceparent/tracestate headers on each outgoing LLM HTTP attempt.
+	TraceContext func(ctx context.Context) *llmclient.TraceContext `json:"-"`
 }
 
 type ProfileClientConfig struct {
-	UnaryDeadline    Duration              `json:"unary_deadline,omitempty"`
-	AwaitingResponse Duration              `json:"awaiting_response,omitempty"`
-	StreamIdle       Duration              `json:"stream_idle,omitempty"`
-	RetryPolicy      llmclient.RetryPolicy `json:"-"`
-	Limiter          llmclient.Limiter     `json:"-"`
+	UnaryDeadline    Duration                  `json:"unary_deadline,omitempty"`
+	AwaitingResponse Duration                  `json:"awaiting_response,omitempty"`
+	StreamIdle       Duration                  `json:"stream_idle,omitempty"`
+	RetryPolicy      llmclient.RetryPolicy     `json:"-"`
+	Limiter          llmclient.Limiter         `json:"-"`
+	TrustAnchorsPEM  *string                   `json:"-"`
+	ClientIdentity   *llmclient.ClientIdentity `json:"-"` // read once during NewRouter; caller remains responsible for Close()
 }
 
 type RoleConfig struct {

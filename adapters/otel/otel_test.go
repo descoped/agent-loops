@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,7 +36,12 @@ func TestInstrumentationSpanHierarchyMetricsAndPrivacy(t *testing.T) {
 	)
 
 	var calls atomic.Int32
+	var tpMu sync.Mutex
+	var traceparents []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tpMu.Lock()
+		traceparents = append(traceparents, r.Header.Get("Traceparent"))
+		tpMu.Unlock()
 		var body struct {
 			Model string `json:"model"`
 		}
@@ -91,7 +97,8 @@ func TestInstrumentationSpanHierarchyMetricsAndPrivacy(t *testing.T) {
 			"maker":   {Target: "maker-m", MaxTokens: 128},
 			"checker": {Target: "checker-m", MaxTokens: 128},
 		},
-		Observer: ins.Observer(),
+		Observer:     ins.Observer(),
+		TraceContext: ins.TraceContext(),
 	}, nil, nil, "")
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
@@ -152,6 +159,7 @@ func TestInstrumentationSpanHierarchyMetricsAndPrivacy(t *testing.T) {
 	}
 
 	var runSpans, revSpans, turnSpans, toolSpans, verifySpans, llmSpans int
+	var runTraceID string
 	for _, s := range spans {
 		// Privacy: zero prompt/tool-arg/tool-output leakage anywhere in span attributes.
 		for _, kv := range s.Attributes {
@@ -169,6 +177,7 @@ func TestInstrumentationSpanHierarchyMetricsAndPrivacy(t *testing.T) {
 		switch {
 		case s.Name == "agent.run":
 			runSpans++
+			runTraceID = s.SpanContext.TraceID().String()
 		case s.Name == "agent.revision":
 			revSpans++
 			if parentName != "agent.run" {
@@ -198,6 +207,17 @@ func TestInstrumentationSpanHierarchyMetricsAndPrivacy(t *testing.T) {
 	}
 	if runSpans != 1 || revSpans != 1 || turnSpans != 5 || toolSpans != 1 || verifySpans != 1 || llmSpans != 5 {
 		t.Fatalf("unexpected span counts: run=%d rev=%d turn=%d tool=%d verify=%d llm=%d", runSpans, revSpans, turnSpans, toolSpans, verifySpans, llmSpans)
+	}
+	tpMu.Lock()
+	gotTP := append([]string(nil), traceparents...)
+	tpMu.Unlock()
+	if len(gotTP) != 5 {
+		t.Fatalf("expected 5 outgoing Traceparent headers, got %d", len(gotTP))
+	}
+	for i, tp := range gotTP {
+		if !strings.HasPrefix(tp, "00-"+runTraceID+"-") {
+			t.Fatalf("HTTP request %d Traceparent = %q, want prefix 00-%s-", i, tp, runTraceID)
+		}
 	}
 
 	// Verify metrics split cleanly (no double-counting, no run_id on metrics).
