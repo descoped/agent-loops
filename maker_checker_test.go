@@ -16,19 +16,20 @@ import (
 )
 
 type queueProvider struct {
-	llmclient.ChatOnly
+	llmclient.NoCalls
 	kind  llmclient.ProviderKind
-	caps  llmclient.CapabilitySet
+	caps  llmclient.ChatCapabilitySet
 	mu    sync.Mutex
 	reqs  []llmclient.LlmRequest
 	resps []llmclient.LlmResponse
 }
 
-func (p *queueProvider) Name() string                          { return "queue" }
-func (p *queueProvider) Kind() llmclient.ProviderKind          { return p.kind }
-func (p *queueProvider) AuthMode() llmclient.ProviderAuthMode  { return llmclient.AuthModeUnspecified }
-func (p *queueProvider) Capabilities() llmclient.CapabilitySet { return p.caps.Clone() }
-func (p *queueProvider) MinOutputTokens() uint32               { return 1 }
+func (p *queueProvider) Name() string                              { return "queue" }
+func (p *queueProvider) Kind() llmclient.ProviderKind              { return p.kind }
+func (p *queueProvider) AuthMode() llmclient.ProviderAuthMode      { return llmclient.AuthModeUnspecified }
+func (p *queueProvider) Chat() (llmclient.Chat, bool)              { return p, true }
+func (p *queueProvider) Capabilities() llmclient.ChatCapabilitySet { return p.caps.Clone() }
+func (p *queueProvider) MinOutputTokens() uint32                   { return 1 }
 func (p *queueProvider) Dispatch(_ context.Context, req llmclient.LlmRequest) (*llmclient.LlmResponse, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -46,7 +47,7 @@ func (p *queueProvider) DispatchStream(_ context.Context, _ llmclient.LlmRequest
 func (p *queueProvider) ListModels(_ context.Context) ([]llmclient.ModelInfo, error) { return nil, nil }
 func (p *queueProvider) Close() error                                                { return nil }
 
-func makeMakerCheckerRouter(t *testing.T, anth, oai llmclient.LlmProvider) *agentloops.Router {
+func makeMakerCheckerRouter(t *testing.T, anth, oai llmclient.Provider) *agentloops.Router {
 	t.Helper()
 	cfgJSON := `{
 		"profiles": [
@@ -69,7 +70,7 @@ func makeMakerCheckerRouter(t *testing.T, anth, oai llmclient.LlmProvider) *agen
 	if err != nil {
 		t.Fatalf("ParseRouterConfig: %v", err)
 	}
-	r, err := agentloops.NewRouterFromProviders(rc, map[string]llmclient.LlmProvider{
+	r, err := agentloops.NewRouterFromProviders(rc, map[string]llmclient.Provider{
 		"anth": anth,
 		"oai":  oai,
 	}, nil, "test-run")
@@ -97,7 +98,7 @@ func digestSchema() *agentloops.ArtifactSchema {
 }
 
 func TestRunVerifiedCrossVendorRevisionAndNeedsGate(t *testing.T) {
-	caps := llmclient.NewCapabilitySet(llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)
+	caps := llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)
 	sig := "sig-1"
 	anth := &queueProvider{
 		kind: llmclient.ProviderKindAnthropic,
@@ -111,14 +112,14 @@ func TestRunVerifiedCrossVendorRevisionAndNeedsGate(t *testing.T) {
 					llmclient.TextBlock{Text: "Draft ready."},
 				},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 60, OutputTokens: 20},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(60), OutputTokens: u64Ptr(20)},
 			},
 			// Maker rev 0 finalize -> cites unknown fact f-999
 			{
 				ModelID:      "claude-sonnet-4-6",
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"# Digest v1","citations":["f-999"]}`}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 80, OutputTokens: 25},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(80), OutputTokens: u64Ptr(25)},
 			},
 		},
 	}
@@ -131,39 +132,39 @@ func TestRunVerifiedCrossVendorRevisionAndNeedsGate(t *testing.T) {
 				ModelID:      "gpt-5.4",
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "Prose looks coherent."}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 40, OutputTokens: 10},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(40), OutputTokens: u64Ptr(10)},
 			},
 			{
 				ModelID:      "gpt-5.4",
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"passed":true,"summary":"prose ok","issues":[]}`}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 50, OutputTokens: 12},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(50), OutputTokens: u64Ptr(12)},
 			},
 			// Revision rev 1 (cross-vendor on openai/gpt-5.4-mini!) -> fixes citation to f-1
 			{
 				ModelID:      "gpt-5.4-mini",
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "Fixed citation."}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 70, OutputTokens: 15},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(70), OutputTokens: u64Ptr(15)},
 			},
 			{
 				ModelID:      "gpt-5.4-mini",
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"# Digest v2","citations":["f-1"]}`}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 85, OutputTokens: 20},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(85), OutputTokens: u64Ptr(20)},
 			},
 			// Checker rev 1 -> Passed=true
 			{
 				ModelID:      "gpt-5.4",
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "All facts verified."}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 45, OutputTokens: 10},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(45), OutputTokens: u64Ptr(10)},
 			},
 			{
 				ModelID:      "gpt-5.4",
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"passed":true,"summary":"all verified","issues":[]}`}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 55, OutputTokens: 12},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(55), OutputTokens: u64Ptr(12)},
 			},
 		},
 	}
@@ -246,13 +247,13 @@ func TestRunVerifiedCrossVendorRevisionAndNeedsGate(t *testing.T) {
 }
 
 func TestRunVerifiedMaxRevisionsExhausted(t *testing.T) {
-	caps := llmclient.NewCapabilitySet(llmclient.CapabilityStructuredOutputs)
+	caps := llmclient.NewChatCapabilitySet(llmclient.CapabilityStructuredOutputs)
 	anth := &queueProvider{
 		kind: llmclient.ProviderKindAnthropic,
 		caps: caps,
 		resps: []llmclient.LlmResponse{
-			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "done"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
-			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"bad","citations":["missing"]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
+			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "done"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)}},
+			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"bad","citations":["missing"]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)}},
 		},
 	}
 	oai := &queueProvider{kind: llmclient.ProviderKindOpenAI, caps: caps}
@@ -280,13 +281,13 @@ func TestRunVerifiedMaxRevisionsExhausted(t *testing.T) {
 }
 
 func TestRunVerifiedCheckerBudgetExhaustedSetsUnverified(t *testing.T) {
-	caps := llmclient.NewCapabilitySet(llmclient.CapabilityStructuredOutputs)
+	caps := llmclient.NewChatCapabilitySet(llmclient.CapabilityStructuredOutputs)
 	anth := &queueProvider{
 		kind: llmclient.ProviderKindAnthropic,
 		caps: caps,
 		resps: []llmclient.LlmResponse{
-			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "done"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
-			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"ok","citations":[]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
+			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "done"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)}},
+			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"ok","citations":[]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)}},
 		},
 	}
 	// Checker needs 2 turns (check + finalize) but total MaxTurns=3 leaves only 1 turn for Checker!
@@ -294,7 +295,7 @@ func TestRunVerifiedCheckerBudgetExhaustedSetsUnverified(t *testing.T) {
 		kind: llmclient.ProviderKindOpenAI,
 		caps: caps,
 		resps: []llmclient.LlmResponse{
-			{ModelID: "gpt-5.4", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "checking..."}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
+			{ModelID: "gpt-5.4", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "checking..."}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)}},
 		},
 	}
 	router := makeMakerCheckerRouter(t, anth, oai)
@@ -334,21 +335,21 @@ func TestRunVerifiedCheckerBudgetExhaustedSetsUnverified(t *testing.T) {
 }
 
 func TestRunVerifiedPreservesRevisionInTurnSchedule(t *testing.T) {
-	caps := llmclient.NewCapabilitySet(llmclient.CapabilityStructuredOutputs)
+	caps := llmclient.NewChatCapabilitySet(llmclient.CapabilityStructuredOutputs)
 	anth := &queueProvider{
 		kind: llmclient.ProviderKindAnthropic,
 		caps: caps,
 		resps: []llmclient.LlmResponse{
-			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "v1"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
-			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"v1","citations":["bad"]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
+			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "v1"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)}},
+			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"v1","citations":["bad"]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)}},
 		},
 	}
 	oai := &queueProvider{
 		kind: llmclient.ProviderKindOpenAI,
 		caps: caps,
 		resps: []llmclient.LlmResponse{
-			{ModelID: "gpt-5.4-mini", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "v2"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
-			{ModelID: "gpt-5.4-mini", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"v2","citations":["f-1"]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
+			{ModelID: "gpt-5.4-mini", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "v2"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)}},
+			{ModelID: "gpt-5.4-mini", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"v2","citations":["f-1"]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)}},
 		},
 	}
 	router := makeMakerCheckerRouter(t, anth, oai)
@@ -404,13 +405,13 @@ func TestRunVerifiedPreservesRevisionInTurnSchedule(t *testing.T) {
 }
 
 func TestRunVerifiedRefusesCheckerUsingMakerRole(t *testing.T) {
-	caps := llmclient.NewCapabilitySet(llmclient.CapabilityStructuredOutputs)
+	caps := llmclient.NewChatCapabilitySet(llmclient.CapabilityStructuredOutputs)
 	anth := &queueProvider{
 		kind: llmclient.ProviderKindAnthropic,
 		caps: caps,
 		resps: []llmclient.LlmResponse{
-			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "draft"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
-			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"draft","citations":[]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
+			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "draft"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)}},
+			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"draft","citations":[]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)}},
 		},
 	}
 	oai := &queueProvider{kind: llmclient.ProviderKindOpenAI, caps: caps}
@@ -447,22 +448,22 @@ func TestRunVerifiedRefusesCheckerUsingMakerRole(t *testing.T) {
 }
 
 func TestRunVerifiedWebSearchCapPreservesCheckerTurn(t *testing.T) {
-	caps := llmclient.NewCapabilitySet(llmclient.CapabilityStructuredOutputs)
+	caps := llmclient.NewChatCapabilitySet(llmclient.CapabilityStructuredOutputs)
 	ws := uint64(3)
 	anth := &queueProvider{
 		kind: llmclient.ProviderKindAnthropic,
 		caps: caps,
 		resps: []llmclient.LlmResponse{
-			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "draft"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
-			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"draft","citations":[]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5, WebSearchRequests: &ws}},
+			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "draft"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)}},
+			{ModelID: "claude-sonnet-4-6", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"draft","citations":[]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5), WebSearchRequests: &ws}},
 		},
 	}
 	oai := &queueProvider{
 		kind: llmclient.ProviderKindOpenAI,
 		caps: caps,
 		resps: []llmclient.LlmResponse{
-			{ModelID: "gpt-5.4", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "looks good"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
-			{ModelID: "gpt-5.4", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"passed":true,"summary":"verified","issues":[]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}},
+			{ModelID: "gpt-5.4", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "looks good"}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)}},
+			{ModelID: "gpt-5.4", Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"passed":true,"summary":"verified","issues":[]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}, Usage: &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)}},
 		},
 	}
 	router := makeMakerCheckerRouter(t, anth, oai)

@@ -95,7 +95,7 @@ type maintenanceOptions struct {
 	RunID              string
 	Now                func() time.Time
 	Live               bool
-	Providers          map[string]llmclient.LlmProvider
+	Providers          map[string]llmclient.Provider
 	Credentials        map[string]*llmclient.ProviderCredential
 	StreamOut          io.Writer
 	NormalizeCmdOutput bool
@@ -139,8 +139,8 @@ func parseRouterConfig(live bool) (agentloops.RouterConfig, error) {
 	return rc, nil
 }
 
-func loadReplayProviders() (map[string]llmclient.LlmProvider, error) {
-	load := func(path string, kind llmclient.ProviderKind) (llmclient.LlmProvider, error) {
+func loadReplayProviders() (map[string]llmclient.Provider, error) {
+	load := func(path string, kind llmclient.ProviderKind) (llmclient.Provider, error) {
 		raw, err := fs.ReadFile(embeddedFS, path)
 		if err != nil {
 			return nil, fmt.Errorf("read cassette %s: %w", path, err)
@@ -159,7 +159,7 @@ func loadReplayProviders() (map[string]llmclient.LlmProvider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]llmclient.LlmProvider{
+	return map[string]llmclient.Provider{
 		"anthropic": anth,
 		"openai":    oai,
 	}, nil

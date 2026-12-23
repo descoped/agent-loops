@@ -24,7 +24,7 @@ const (
 type LoopConfig struct {
 	Name                string
 	Router              *Router
-	SingleProvider      llmclient.LlmProvider
+	SingleProvider      llmclient.Provider
 	TurnSelector        TurnSelector
 	Tools               []Tool
 	ProviderTools       []llmclient.ProviderTool
@@ -155,7 +155,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				toolDefs = append(toolDefs, t.Definition())
 			}
 			if cfg.ArtifactSchema != nil && slices.ContainsFunc(candidates, func(c ResolvedRoute) bool {
-				return !c.Provider.Capabilities().Has(llmclient.CapabilityStructuredOutputs)
+				return !c.Chat.Capabilities().Has(llmclient.CapabilityStructuredOutputs)
 			}) {
 				name := strings.TrimSpace(cfg.ArtifactSchema.Name)
 				if _, dup := toolMap[name]; dup {
@@ -166,7 +166,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			}
 		}
 		if finalizing {
-			if route.Provider.Capabilities().Has(llmclient.CapabilityStructuredOutputs) {
+			if route.Chat.Capabilities().Has(llmclient.CapabilityStructuredOutputs) {
 				finalizeCoerced = false
 				target.ResponseFormat, target.ToolChoice = llmclient.ResponseFormatJSONSchema{Name: cfg.ArtifactSchema.Name, Schema: cfg.ArtifactSchema.Schema}, llmclient.ToolChoiceNone{}
 			} else if coerceTool != "" {
@@ -185,7 +185,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		}
 		if target.Stream {
 			for _, c := range candidates {
-				if !c.Provider.Capabilities().Has(llmclient.CapabilityStreaming) {
+				if !c.Chat.Capabilities().Has(llmclient.CapabilityStreaming) {
 					return fail(StopError, fmt.Errorf("stream target %q lacks streaming capability", c.CanonicalModel))
 				}
 			}
@@ -197,7 +197,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 		if !sysAccounted && sysMsg != nil {
 			appended += encodedBytes(*sysMsg)
 		}
-		clamped, ok := tracker.ClampMaxTokens(target.MaxTokens, prevConvTokens, appended, route.Provider.MinOutputTokens(), isChecker)
+		clamped, ok := tracker.ClampMaxTokens(target.MaxTokens, prevConvTokens, appended, route.Chat.MinOutputTokens(), isChecker)
 		if !ok {
 			return fail(StopMaxTokens, errors.New("token budget insufficient for next turn"))
 		}
@@ -232,7 +232,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				dsr.RunID, dsr.ThreadID, dsr.TraceSink, dsr.SpanStarter = runID, threadID, sink, spans
 				resp, used, err = cfg.Router.dispatchCandidates(WithSharedRun(turnCtx, dsr), candidates, llmReq, turn, target.Stream, chunkCb)
 			} else {
-				resp, _, err = dispatchOne(turnCtx, cfg.SingleProvider, llmReq, target.Stream, chunkCb)
+				resp, _, err = dispatchOne(turnCtx, route.Chat, llmReq, target.Stream, chunkCb)
 			}
 			if err != nil {
 				setFail(stopOrErr(), err)
@@ -245,8 +245,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				activeContainer, containerProfile = *cid, used.ProfileID
 			}
 			ctxWindow = cmp.Or(used.Spec.ContextWindow, ctxWindow)
-			tracker.RecordTurn(resp.Usage)
-			prevConvTokens = resp.Usage.InputTokens + resp.Usage.OutputTokens
+			prevConvTokens = tracker.RecordTurn(resp.Usage)
 			convMsgs = append(convMsgs, resp.ToAssistantMessage())
 			sysAccounted, accountedMsgs = true, len(convMsgs)
 			lastFinish, lastModel = resp.FinishReason, cmp.Or(strings.TrimSpace(resp.ModelID), used.CanonicalModel)
@@ -265,6 +264,8 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			switch fr := resp.FinishReason.(type) {
 			case llmclient.FinishReasonFiltered:
 				setFail(StopError, fmt.Errorf("response filtered: %v", fr.Reason))
+			case llmclient.FinishReasonMalformedOutput:
+				setFail(StopError, errors.New("provider reported malformed output"))
 			case llmclient.FinishReasonMaxTokens:
 				if uses := resp.ToolUses(); !finalizing && len(uses) > 0 && !retriedTrunc {
 					retriedTrunc, phase = true, TurnPhaseToolFollowup
@@ -444,7 +445,11 @@ func resolveLoopCandidates(cfg LoopConfig, modelOrAlias string, activeKind llmcl
 	if strings.TrimSpace(modelOrAlias) == "" {
 		return nil, errors.New("model_or_alias must not be empty")
 	}
-	r := ResolvedRoute{CanonicalModel: modelOrAlias, ProviderKind: cfg.SingleProvider.Kind(), Provider: cfg.SingleProvider}
+	chat, ok := cfg.SingleProvider.Chat()
+	if !ok {
+		return nil, fmt.Errorf("single provider %q does not support chat", cfg.SingleProvider.Kind())
+	}
+	r := ResolvedRoute{CanonicalModel: modelOrAlias, ProviderKind: cfg.SingleProvider.Kind(), Provider: cfg.SingleProvider, Chat: chat}
 	if activeKind != "" && !sameFamily(r, activeKind, activeProfile) {
 		return nil, fmt.Errorf("mid-conversation provider switch (%q -> %q) forbidden", activeKind, r.ProviderKind)
 	}
@@ -502,6 +507,10 @@ func hasOpaqueBlocks(msgs []llmclient.Message) bool {
 			switch b := block.(type) {
 			case llmclient.ThinkingBlock, llmclient.RedactedThinkingBlock, llmclient.ProviderToolBlock:
 				return true
+			case llmclient.TextBlock:
+				if (b.Signature != nil && *b.Signature != "") || (b.Phase != nil && *b.Phase != "") {
+					return true
+				}
 			case llmclient.ToolUseBlock:
 				if (b.Signature != nil && *b.Signature != "") || (b.Namespace != nil && *b.Namespace != "") || (b.Toolset != nil && *b.Toolset != "") {
 					return true
@@ -523,6 +532,9 @@ func stripThinking(msgs []llmclient.Message) []llmclient.Message {
 		for _, block := range m.Content {
 			switch b := block.(type) {
 			case llmclient.ThinkingBlock, llmclient.RedactedThinkingBlock, llmclient.ProviderToolBlock:
+			case llmclient.TextBlock:
+				b.Signature, b.Phase = nil, nil
+				blocks = append(blocks, b)
 			case llmclient.ToolUseBlock:
 				b.Signature, b.Namespace, b.Toolset = nil, nil, nil
 				blocks = append(blocks, b)
@@ -548,23 +560,11 @@ func stripThinking(msgs []llmclient.Message) []llmclient.Message {
 func mediaBlocksBytes(blocks []llmclient.MediaBlock) (int, bool) {
 	total := 0
 	for _, b := range blocks {
-		var src llmclient.MediaSource
-		switch m := b.(type) {
-		case llmclient.ImageBlock:
-			src = m.Source
-		case llmclient.DocumentBlock:
-			src = m.Source
-		default:
+		_, n, ok := mediaSourceInfo(b)
+		if !ok {
 			return 0, false
 		}
-		switch s := src.(type) {
-		case llmclient.Base64Source:
-			total += len(s.Data)
-		case llmclient.URLSource:
-			total += len(s.URL)
-		default:
-			return 0, false
-		}
+		total += n
 	}
 	return total, true
 }

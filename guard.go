@@ -30,16 +30,26 @@ func (t *BudgetTracker) Usage() Usage {
 	return u
 }
 
-func (t *BudgetTracker) RecordTurn(u llmclient.TokenUsage) {
+func u64(p *uint64) uint64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func (t *BudgetTracker) RecordTurn(u *llmclient.TokenUsage) uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.usage.InputTokens += u.InputTokens
-	t.usage.CachedInputTokens += u.CachedTokens
-	t.usage.OutputTokens += u.OutputTokens
-	if u.WebSearchRequests != nil {
-		t.usage.WebSearchRequests += *u.WebSearchRequests
-	}
 	t.usage.Turns++
+	if u == nil {
+		return 0
+	}
+	in, out := u64(u.InputTokens), u64(u.OutputTokens)
+	t.usage.InputTokens += in
+	t.usage.CachedInputTokens += u64(u.CachedTokens)
+	t.usage.OutputTokens += out
+	t.usage.WebSearchRequests += u64(u.WebSearchRequests)
+	return in + out
 }
 
 func (t *BudgetTracker) RecordToolCall() bool {

@@ -8,7 +8,7 @@ require (
 )
 
 require (
-	github.com/descoped/llm-client/go v0.2.0 // indirect
+	github.com/descoped/llm-client/go v0.4.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect

@@ -7,5 +7,5 @@ import (
 )
 
 func TestLlmClientLinkage(t *testing.T) {
-	var _ llmclient.LlmProvider
+	var _ llmclient.Provider
 }

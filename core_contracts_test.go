@@ -209,7 +209,7 @@ func TestBudgetTrackerReserveAndClamping(t *testing.T) {
 	})
 
 	// Maker has 3 turns and 600 tokens; Checker has full 5 turns and 1000 tokens.
-	bt.RecordTurn(llmclient.TokenUsage{InputTokens: 300, CachedTokens: 100, OutputTokens: 150})
+	bt.RecordTurn(&llmclient.TokenUsage{InputTokens: u64Ptr(300), CachedTokens: u64Ptr(100), OutputTokens: u64Ptr(150)})
 	if u := bt.Usage(); u.TotalTokens() != 450 || u.CachedInputTokens != 100 {
 		t.Fatalf("unexpected usage: %+v", u)
 	}
@@ -251,8 +251,8 @@ func TestBudgetTrackerReserveAndClamping(t *testing.T) {
 	}
 
 	// Maker turns capped at 5 - 2 = 3; Checker still allowed on turn 3.
-	bt.RecordTurn(llmclient.TokenUsage{InputTokens: 10, OutputTokens: 10})
-	bt.RecordTurn(llmclient.TokenUsage{InputTokens: 10, OutputTokens: 10})
+	bt.RecordTurn(&llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(10)})
+	bt.RecordTurn(&llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(10)})
 	if reason, ok := bt.CheckTurn(false); ok || reason != agentloops.StopMaxTurns {
 		t.Fatalf("Maker turn check got (%q, %v), want StopMaxTurns", reason, ok)
 	}
@@ -400,3 +400,5 @@ func TestTypedToolAndMiddleware(t *testing.T) {
 		t.Fatal("expected non-nil error for infrastructure failure")
 	}
 }
+
+func u64Ptr(v uint64) *uint64 { return &v }

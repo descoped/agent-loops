@@ -85,8 +85,8 @@ func digestArtifactSchema() *agentloops.ArtifactSchema {
 	}
 }
 
-func loadReplayProviders() (map[string]llmclient.LlmProvider, error) {
-	load := func(path string, kind llmclient.ProviderKind) (llmclient.LlmProvider, error) {
+func loadReplayProviders() (map[string]llmclient.Provider, error) {
+	load := func(path string, kind llmclient.ProviderKind) (llmclient.Provider, error) {
 		raw, err := fs.ReadFile(embeddedFS, path)
 		if err != nil {
 			return nil, fmt.Errorf("read cassette %s: %w", path, err)
@@ -105,7 +105,7 @@ func loadReplayProviders() (map[string]llmclient.LlmProvider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]llmclient.LlmProvider{
+	return map[string]llmclient.Provider{
 		"anthropic": anth,
 		"openai":    oai,
 	}, nil
@@ -123,7 +123,7 @@ func runDigest(
 	ctx context.Context,
 	stateDir, workspaceDir, idempotencyKey, runID string,
 	now func() time.Time,
-	providers map[string]llmclient.LlmProvider,
+	providers map[string]llmclient.Provider,
 ) (digestOutcome, error) {
 	stateStore, err := store.NewFSStateStore(filepath.Join(stateDir, "state"))
 	if err != nil {

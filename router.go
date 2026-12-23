@@ -15,19 +15,20 @@ import (
 	llmclient "github.com/descoped/llm-client/go"
 )
 
-// ResolvedRoute binds a role or model alias to its canonical model, profile, spec, and provider.
+// ResolvedRoute binds a role or model alias to its canonical model, profile, spec, provider, and chat.
 type ResolvedRoute struct {
 	CanonicalModel string
 	ProfileID      string
 	ProviderKind   llmclient.ProviderKind
 	Spec           llmclient.ModelSpec
-	Provider       llmclient.LlmProvider
+	Provider       llmclient.Provider
+	Chat           llmclient.Chat
 }
 
 // Router resolves roles/aliases fail-closed and dispatches with bounded failover.
 type Router struct {
 	cfg       RouterConfig
-	providers map[string]llmclient.LlmProvider
+	providers map[string]llmclient.Provider
 	creds     map[string]*llmclient.ProviderCredential
 	sink      TraceSink
 	runID     string
@@ -45,7 +46,7 @@ func NewRouter(cfg RouterConfig, creds map[string]*llmclient.ProviderCredential,
 	}
 	r := &Router{
 		cfg:       cfg,
-		providers: make(map[string]llmclient.LlmProvider, len(cfg.Profiles)),
+		providers: make(map[string]llmclient.Provider, len(cfg.Profiles)),
 		sink:      sink,
 		runID:     runID,
 		obs:       &routerObserver{sink: sink, runID: runID, ext: cfg.Observer},
@@ -84,14 +85,14 @@ func NewRouter(cfg RouterConfig, creds map[string]*llmclient.ProviderCredential,
 }
 
 // NewRouterFromProviders builds a Router over pre-built providers using identical startup validation.
-func NewRouterFromProviders(cfg RouterConfig, providers map[string]llmclient.LlmProvider, sink TraceSink, runID string) (*Router, error) {
+func NewRouterFromProviders(cfg RouterConfig, providers map[string]llmclient.Provider, sink TraceSink, runID string) (*Router, error) {
 	if err := validateRouterConfig(cfg); err != nil {
 		return nil, err
 	}
 	if cfg.Observer != nil {
 		return nil, errors.New("NewRouterFromProviders cannot attach RouterConfig.Observer; attach observers when constructing providers")
 	}
-	r := &Router{cfg: cfg, providers: make(map[string]llmclient.LlmProvider, len(cfg.Profiles)), sink: sink, runID: runID}
+	r := &Router{cfg: cfg, providers: make(map[string]llmclient.Provider, len(cfg.Profiles)), sink: sink, runID: runID}
 	for _, p := range cfg.Profiles {
 		if providers[p.ID()] == nil {
 			return nil, fmt.Errorf("missing provider for profile %q", p.ID())
@@ -122,7 +123,7 @@ func (r *Router) validateStartup() error {
 			if res.Spec.MaxOutput > 0 && role.MaxTokens > 0 && uint64(role.MaxTokens) > res.Spec.MaxOutput {
 				return fmt.Errorf("role %q max_tokens %d exceeds target %q max_output %d", name, role.MaxTokens, target, res.Spec.MaxOutput)
 			}
-			caps := res.Provider.Capabilities()
+			caps := res.Chat.Capabilities()
 			if role.RequireToolUse && !caps.Has(llmclient.CapabilityToolUse) {
 				return fmt.Errorf("role %q target %q lacks tool_use capability", name, target)
 			}
@@ -175,7 +176,12 @@ func (r *Router) resolveDirect(modelOrAlias string) (ResolvedRoute, error) {
 	if si < 0 {
 		return ResolvedRoute{}, fmt.Errorf("model spec %q/%q missing", kind.CatalogProvider(), route.CanonicalModel)
 	}
-	return ResolvedRoute{route.CanonicalModel, route.ProfileID, kind, r.cfg.Catalog[si], r.providers[route.ProfileID]}, nil
+	prov := r.providers[route.ProfileID]
+	chat, ok := prov.Chat()
+	if !ok {
+		return ResolvedRoute{}, fmt.Errorf("profile %q (%q) does not support chat", route.ProfileID, kind)
+	}
+	return ResolvedRoute{route.CanonicalModel, route.ProfileID, kind, r.cfg.Catalog[si], prov, chat}, nil
 }
 
 func (r *Router) resolveCandidates(roleOrModel string, kind llmclient.ProviderKind, profileID string) ([]ResolvedRoute, error) {
@@ -233,11 +239,11 @@ func (r *Router) Catalog() []llmclient.ModelSpec {
 	return out
 }
 
-// Provider returns the LlmProvider bound to profileID, if configured.
+// Provider returns the Provider bound to profileID, if configured.
 // Intended for read-only introspection (such as health.ReconcileRouter); calling
-// Dispatch directly on the returned provider bypasses Router failover, budgets,
-// kill switch, and trace attribution.
-func (r *Router) Provider(profileID string) (llmclient.LlmProvider, bool) {
+// Chat/Dispatch directly on the returned provider bypasses Router failover,
+// budgets, kill switch, and trace attribution.
+func (r *Router) Provider(profileID string) (llmclient.Provider, bool) {
 	p, ok := r.providers[profileID]
 	return p, ok
 }
@@ -301,7 +307,7 @@ func (r *Router) dispatchCandidates(ctx context.Context, candidates []ResolvedRo
 			candReq.ProviderOptions = nil
 		}
 		candReq.Model = c.CanonicalModel
-		resp, emitted, err := dispatchOne(ctx, c.Provider, candReq, stream, onChunk)
+		resp, emitted, err := dispatchOne(ctx, c.Chat, candReq, stream, onChunk)
 		if err == nil {
 			return resp, c, nil
 		}
@@ -344,12 +350,12 @@ func resolveTraceTarget(ctx context.Context, defSink TraceSink, defRunID string)
 	return cmp.Or(sr.TraceSink, defSink), cmp.Or(sr.RunID, defRunID), sr.ThreadID
 }
 
-func dispatchOne(ctx context.Context, prov llmclient.LlmProvider, req llmclient.LlmRequest, stream bool, onChunk func(llmclient.StreamingChunk)) (*llmclient.LlmResponse, bool, error) {
+func dispatchOne(ctx context.Context, chat llmclient.Chat, req llmclient.LlmRequest, stream bool, onChunk func(llmclient.StreamingChunk)) (*llmclient.LlmResponse, bool, error) {
 	if !stream {
-		resp, err := prov.Dispatch(ctx, req)
+		resp, err := chat.Dispatch(ctx, req)
 		return resp, false, err
 	}
-	cs, err := prov.DispatchStream(ctx, req)
+	cs, err := chat.DispatchStream(ctx, req)
 	if err != nil {
 		return nil, false, err
 	}
@@ -501,10 +507,7 @@ func (o *routerObserver) OnCallEnd(ctx context.Context, ev llmclient.CallEndEven
 	}
 	var u *Usage
 	if ev.Usage != nil {
-		u = &Usage{InputTokens: ev.Usage.InputTokens, CachedInputTokens: ev.Usage.CachedTokens, OutputTokens: ev.Usage.OutputTokens}
-		if ev.Usage.WebSearchRequests != nil {
-			u.WebSearchRequests = *ev.Usage.WebSearchRequests
-		}
+		u = &Usage{InputTokens: u64(ev.Usage.InputTokens), CachedInputTokens: u64(ev.Usage.CachedTokens), OutputTokens: u64(ev.Usage.OutputTokens), WebSearchRequests: u64(ev.Usage.WebSearchRequests)}
 	}
 	o.emit(ctx, TraceEvent{
 		Kind: TraceLlmCall, Timestamp: time.Now().UTC(), Model: ev.Model, ProviderKind: ev.ProviderKind, Usage: u,
