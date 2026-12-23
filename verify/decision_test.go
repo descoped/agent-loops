@@ -2,6 +2,7 @@ package verify_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -10,6 +11,19 @@ import (
 	"github.com/descoped/agent-loops/verify"
 	llmclient "github.com/descoped/llm-client/go"
 )
+
+type stubKillSwitch struct {
+	halted bool
+	reason string
+	err    error
+}
+
+func (k stubKillSwitch) Check(context.Context) (agentloops.KillStatus, error) {
+	if k.err != nil {
+		return agentloops.KillStatus{}, k.err
+	}
+	return agentloops.KillStatus{Halted: k.halted, Reason: k.reason}, nil
+}
 
 type stubDecider struct {
 	caps llmclient.DecisionCapabilities
@@ -119,6 +133,125 @@ func TestDecisionVerifierValidationFailClosed(t *testing.T) {
 		}},
 	}); err == nil {
 		t.Fatal("expected error when AllowedChoices contains unknown option")
+	}
+
+	// ScoreQuestion MinScore == 0 rejected fail-closed.
+	if _, err := verify.NewDecisionVerifier(verify.DecisionVerifierConfig{
+		Decider: &stubDecider{caps: fullDecisionCaps()},
+		Model:   "m",
+		Rules: []verify.DecisionRule{{
+			Question: llmclient.ScoreQuestion{
+				ID:           "quality",
+				Instructions: "Rate quality",
+				Levels:       []string{"low", "high"},
+			},
+			MinScore: 0,
+		}},
+	}); err == nil {
+		t.Fatal("expected error when ScoreQuestion MinScore is 0")
+	}
+}
+
+func TestDecisionVerifierMakerNeqCheckerAndPreFlightGuards(t *testing.T) {
+	pOAI, err := llmclient.NewProviderProfile(llmclient.ProviderProfileParams{ID: "oai", Kind: llmclient.ProviderKindOpenAI})
+	if err != nil {
+		t.Fatalf("NewProviderProfile(oai): %v", err)
+	}
+	pAnt, err := llmclient.NewProviderProfile(llmclient.ProviderProfileParams{ID: "ant", Kind: llmclient.ProviderKindAnthropic})
+	if err != nil {
+		t.Fatalf("NewProviderProfile(ant): %v", err)
+	}
+	catalog := []llmclient.ModelSpec{
+		{Provider: "anthropic", ID: "claude-sonnet-4-6", Aliases: []string{"maker-alias"}, ContextWindow: 200000, MaxOutput: 8192, Capabilities: llmclient.NewChatCapabilitySet()},
+		{Provider: "openai", ID: "gpt-5-fallback", ContextWindow: 128000, MaxOutput: 8192, Capabilities: llmclient.NewChatCapabilitySet()},
+		{Provider: "openai", ID: "gpt-5-checker", ContextWindow: 128000, MaxOutput: 8192, Capabilities: llmclient.NewChatCapabilitySet()},
+	}
+	router, err := agentloops.NewRouterFromProviders(agentloops.RouterConfig{
+		Profiles: []*llmclient.ProviderProfile{pAnt, pOAI},
+		Catalog:  catalog,
+		Roles: map[string]agentloops.RoleConfig{
+			"maker":   {Target: "maker-alias", Fallback: []string{"gpt-5-fallback"}, MaxTokens: 512},
+			"checker": {Target: "gpt-5-checker", MaxTokens: 512},
+		},
+	}, map[string]llmclient.Provider{
+		"ant": &scriptedProvider{kind: llmclient.ProviderKindAnthropic},
+		"oai": &scriptedProvider{kind: llmclient.ProviderKindOpenAI},
+	}, nil, "")
+	if err != nil {
+		t.Fatalf("NewRouterFromProviders: %v", err)
+	}
+
+	yesNo := llmclient.YesNoQuestion{ID: "ok", Instructions: "Valid?"}
+	// Maker primary target (by canonical ID or alias) and fallback MUST be refused.
+	for _, forbidden := range []string{"claude-sonnet-4-6", "maker-alias", "gpt-5-fallback"} {
+		if _, err := verify.NewDecisionVerifier(verify.DecisionVerifierConfig{
+			Router:  router,
+			Decider: &stubDecider{caps: fullDecisionCaps()},
+			Model:   forbidden,
+			Rules:   []verify.DecisionRule{{Question: yesNo, ExpectYes: true}},
+		}); err == nil {
+			t.Fatalf("NewDecisionVerifier accepted authoring model %q, want Maker != Checker error", forbidden)
+		}
+	}
+
+	// Distinct checker model succeeds.
+	dec := &stubDecider{
+		caps: fullDecisionCaps(),
+		resp: &llmclient.DecisionResponse{
+			Answers: []llmclient.Answer{llmclient.YesNoAnswer{ID: "ok", Probability: f64Ptr(0.5)}},
+		},
+	}
+	dv, err := verify.NewDecisionVerifier(verify.DecisionVerifierConfig{
+		Router:  router,
+		Decider: dec,
+		Model:   "gpt-5-checker",
+		Rules:   []verify.DecisionRule{{Question: yesNo, ExpectYes: true}},
+	})
+	if err != nil {
+		t.Fatalf("NewDecisionVerifier(distinct): %v", err)
+	}
+
+	// Default MinProbability (0) treats exact 0.5 coin flip as failure (fail closed).
+	coinVerdict, err := dv.Verify(context.Background(), agentloops.Artifact{Format: "text", Content: "borderline"}, nil)
+	if err != nil {
+		t.Fatalf("Verify(coin flip): %v", err)
+	}
+	if coinVerdict.Passed {
+		t.Fatalf("expected p=0.5 coin flip to fail closed with default MinProbability, got %+v", coinVerdict)
+	}
+	dec.reqs = nil
+
+	// Tripped KillSwitch fails before Decide (0 calls).
+	killedCtx := agentloops.WithSharedRun(context.Background(), agentloops.SharedRun{
+		KillSwitch: stubKillSwitch{halted: true, reason: "emergency stop"},
+	})
+	if _, err := dv.Verify(killedCtx, agentloops.Artifact{Format: "text", Content: "a"}, nil); !errors.Is(err, agentloops.ErrKilled) {
+		t.Fatalf("killed Verify err = %v, want ErrKilled", err)
+	}
+	if len(dec.reqs) != 0 {
+		t.Fatalf("expected 0 Decide calls when kill switch halted, got %d", len(dec.reqs))
+	}
+
+	// Unreachable KillSwitch fails closed before Decide (0 calls).
+	errKSCtx := agentloops.WithSharedRun(context.Background(), agentloops.SharedRun{
+		KillSwitch: stubKillSwitch{err: errors.New("s3 timeout")},
+	})
+	if _, err := dv.Verify(errKSCtx, agentloops.Artifact{Format: "text", Content: "a"}, nil); !errors.Is(err, agentloops.ErrKilled) {
+		t.Fatalf("unreachable KillSwitch err = %v, want ErrKilled", err)
+	}
+	if len(dec.reqs) != 0 {
+		t.Fatalf("expected 0 Decide calls when kill switch errored, got %d", len(dec.reqs))
+	}
+
+	// Exhausted shared checker budget fails with ErrCheckerBudgetExhausted before Decide (0 calls).
+	tracker := agentloops.NewBudgetTracker(agentloops.Budget{MaxTurns: 1})
+	tracker.RecordTurn(nil)
+	budgetCtx := agentloops.WithSharedRun(context.Background(), agentloops.SharedRun{Tracker: tracker})
+	if _, err := dv.Verify(budgetCtx, agentloops.Artifact{Format: "text", Content: "a"}, nil); !errors.Is(err, agentloops.ErrCheckerBudgetExhausted) {
+		t.Fatalf("exhausted budget err = %v, want ErrCheckerBudgetExhausted", err)
+	}
+	if len(dec.reqs) != 0 {
+		t.Fatalf("expected 0 Decide calls when checker budget exhausted, got %d", len(dec.reqs))
 	}
 }
 

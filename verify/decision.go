@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,14 +21,15 @@ type DecisionRule struct {
 	// Question must be a YesNoQuestion, ChoiceQuestion, or ScoreQuestion.
 	Question llmclient.Question
 	// ExpectYes sets the passing polarity for YesNoQuestion: when true,
-	// Probability >= MinProbability passes; when false, (1 - Probability) >= MinProbability passes.
+	// Probability must clear MinProbability; when false, (1 - Probability) must clear it.
 	ExpectYes bool
 	// MinProbability sets the minimum passing probability for YesNoQuestion in (0, 1].
-	// Defaults to 0.5 when 0.
+	// When 0, defaults to strictly greater than 0.5 so a 0.5 coin flip fails closed.
 	MinProbability float64
 	// AllowedChoices lists passing option names for ChoiceQuestion (required for ChoiceQuestion).
 	AllowedChoices []string
-	// MinScore sets the minimum passing score on the 0..len(Levels)-1 scale for ScoreQuestion.
+	// MinScore sets the minimum passing score on the (0, len(Levels)-1] scale for ScoreQuestion
+	// (must be positive so forgetting MinScore cannot silently pass every answer).
 	MinScore float64
 	// MinConfidence optionally requires Answer.Confidence >= MinConfidence (0 disables).
 	MinConfidence float64
@@ -37,16 +39,25 @@ type DecisionRule struct {
 
 // DecisionVerifierConfig configures a single-call typed rubric verifier backed
 // by llmclient.Decider (openai, openrouter, or system_one).
+//
+// When Router is set and DistinctCheckerEnabled is true, NewDecisionVerifier
+// enforces Maker != Checker by refusing any Model that resolves to an authoring
+// role target or fallback. When Router is nil, enforcing Maker != Checker model
+// distinctness is the caller's responsibility.
 type DecisionVerifierConfig struct {
 	Name            string
+	Router          *agentloops.Router
 	Decider         llmclient.Decider
 	Provider        llmclient.Provider
 	Model           string
 	Rules           []DecisionRule
+	KillSwitch      agentloops.KillSwitch
 	ProviderOptions map[string]any
 	// IncludeMedia forwards Artifact.Media ImageBlocks via llmclient.PartsState
 	// when the Decider advertises StateParts capability (failing closed otherwise
-	// or if non-image media blocks such as PDFs are attached).
+	// or if non-image media blocks such as PDFs are attached). When false,
+	// Artifact.Media bytes are not sent to the decider (only their media_sha256
+	// digests appear in the framed artifact text).
 	IncludeMedia bool
 }
 
@@ -58,6 +69,7 @@ type DecisionVerifier struct {
 	model           string
 	rules           []DecisionRule
 	questions       []llmclient.Question
+	killSwitch      agentloops.KillSwitch
 	providerOptions map[string]any
 	includeMedia    bool
 }
@@ -80,6 +92,11 @@ func NewDecisionVerifier(cfg DecisionVerifierConfig) (*DecisionVerifier, error) 
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
 		return nil, errors.New("decision verifier requires non-empty Model")
+	}
+	if cfg.Router != nil && cfg.Router.DistinctCheckerEnabled() {
+		if err := checkDistinctDecisionModel(cfg.Router, model); err != nil {
+			return nil, err
+		}
 	}
 	if len(cfg.Rules) == 0 {
 		return nil, errors.New("decision verifier requires at least one rule")
@@ -129,9 +146,6 @@ func NewDecisionVerifier(cfg DecisionVerifierConfig) (*DecisionVerifier, error) 
 			if math.IsNaN(cloned.MinProbability) || cloned.MinProbability < 0 || cloned.MinProbability > 1 {
 				return nil, fmt.Errorf("rule %q: MinProbability must be in [0, 1]", qid)
 			}
-			if cloned.MinProbability == 0 {
-				cloned.MinProbability = 0.5
-			}
 		case llmclient.ChoiceQuestion:
 			if len(q.Options) < 2 {
 				return nil, fmt.Errorf("rule %q: ChoiceQuestion requires at least 2 options", qid)
@@ -153,8 +167,8 @@ func NewDecisionVerifier(cfg DecisionVerifierConfig) (*DecisionVerifier, error) 
 				return nil, fmt.Errorf("rule %q: ScoreQuestion requires at least 2 levels", qid)
 			}
 			maxScore := float64(len(q.Levels) - 1)
-			if math.IsNaN(cloned.MinScore) || cloned.MinScore < 0 || cloned.MinScore > maxScore {
-				return nil, fmt.Errorf("rule %q: MinScore must be in [0, %.0f]", qid, maxScore)
+			if math.IsNaN(cloned.MinScore) || cloned.MinScore <= 0 || cloned.MinScore > maxScore {
+				return nil, fmt.Errorf("rule %q: MinScore must be in (0, %.0f]", qid, maxScore)
 			}
 		default:
 			return nil, fmt.Errorf("rule %q: unsupported question type %T", qid, rule.Question)
@@ -170,9 +184,36 @@ func NewDecisionVerifier(cfg DecisionVerifierConfig) (*DecisionVerifier, error) 
 		model:           model,
 		rules:           rules,
 		questions:       questions,
+		killSwitch:      cfg.KillSwitch,
 		providerOptions: maps.Clone(cfg.ProviderOptions),
 		includeMedia:    cfg.IncludeMedia,
 	}, nil
+}
+
+func checkDistinctDecisionModel(r *agentloops.Router, model string) error {
+	catalog, profiles := r.Catalog(), r.Profiles()
+	canonical := model
+	if route, err := llmclient.ResolveModelRoute(model, catalog, profiles); err == nil {
+		canonical = route.CanonicalModel
+	}
+	checkerRole := r.CheckerRole()
+	roles := r.Roles()
+	for _, roleName := range slices.Sorted(maps.Keys(roles)) {
+		if roleName == checkerRole {
+			continue
+		}
+		rc := roles[roleName]
+		for _, target := range append([]string{rc.Target}, rc.Fallback...) {
+			targetCanonical := target
+			if route, err := llmclient.ResolveModelRoute(target, catalog, profiles); err == nil {
+				targetCanonical = route.CanonicalModel
+			}
+			if target == model || targetCanonical == canonical {
+				return fmt.Errorf("decision verifier model %q matches authoring role %q target %q (Maker != Checker)", model, roleName, target)
+			}
+		}
+	}
+	return nil
 }
 
 // Name returns the verifier name.
@@ -181,6 +222,19 @@ func (v *DecisionVerifier) Name() string { return v.name }
 // Verify evaluates artifact (and any cited facts) against all configured rules
 // in a single Decider.Decide call.
 func (v *DecisionVerifier) Verify(ctx context.Context, artifact agentloops.Artifact, facts agentloops.FactReader) (agentloops.Verdict, error) {
+	if _, stopped := agentloops.StopReasonFromContext(ctx); stopped {
+		return agentloops.Verdict{}, context.Cause(ctx)
+	}
+	sr, _ := agentloops.SharedRunFromContext(ctx)
+	if st, halted := agentloops.CheckKillSwitch(ctx, cmp.Or(sr.KillSwitch, v.killSwitch)); halted {
+		return agentloops.Verdict{}, fmt.Errorf("%w: %s", agentloops.ErrKilled, st.Reason)
+	}
+	if sr.Tracker != nil {
+		if reason, ok := sr.Tracker.CheckTurn(true); !ok {
+			return agentloops.Verdict{}, fmt.Errorf("%w: %s", agentloops.ErrCheckerBudgetExhausted, reason)
+		}
+	}
+
 	state, err := v.buildState(ctx, artifact, facts)
 	if err != nil {
 		return agentloops.Verdict{}, err
@@ -199,7 +253,7 @@ func (v *DecisionVerifier) Verify(ctx context.Context, artifact agentloops.Artif
 		return agentloops.Verdict{}, errors.New("decider returned nil response")
 	}
 
-	if sr, ok := agentloops.SharedRunFromContext(ctx); ok && sr.Tracker != nil && resp.Usage != nil {
+	if sr.Tracker != nil && resp.Usage != nil {
 		in := resp.Usage.InputTokens
 		sr.Tracker.RecordTurn(&llmclient.TokenUsage{
 			InputTokens:  &in,
@@ -313,7 +367,15 @@ func evaluateDecisionRule(rule DecisionRule, ans llmclient.Answer) *agentloops.I
 		if !rule.ExpectYes {
 			effective = 1 - effective
 		}
-		if effective < rule.MinProbability {
+		if rule.MinProbability == 0 {
+			if effective <= 0.5 {
+				return &agentloops.Issue{
+					Severity: "error",
+					Code:     "decision_failed",
+					Message:  failMsg(fmt.Sprintf("question %q probability %.3f must exceed 0.500 (expect_yes=%v)", qid, effective, rule.ExpectYes)),
+				}
+			}
+		} else if effective < rule.MinProbability {
 			return &agentloops.Issue{
 				Severity: "error",
 				Code:     "decision_failed",

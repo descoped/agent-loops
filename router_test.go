@@ -1233,10 +1233,13 @@ func TestRouterTraceContextAndPrivateCAWiring(t *testing.T) {
 	const wantTP = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 	const wantTS = "vendor=agent-loops"
 
+	var mu sync.Mutex
 	var gotTP, gotTS string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		gotTP = r.Header.Get("Traceparent")
 		gotTS = r.Header.Get("Tracestate")
+		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"1","model":"m1","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`))
 	}))
@@ -1300,7 +1303,10 @@ func TestRouterTraceContextAndPrivateCAWiring(t *testing.T) {
 	}, 0); err != nil {
 		t.Fatalf("DispatchRole: %v", err)
 	}
-	if gotTP != wantTP || gotTS != wantTS {
-		t.Fatalf("wire trace headers = (%q, %q), want (%q, %q)", gotTP, gotTS, wantTP, wantTS)
+	mu.Lock()
+	tp, ts := gotTP, gotTS
+	mu.Unlock()
+	if tp != wantTP || ts != wantTS {
+		t.Fatalf("wire trace headers = (%q, %q), want (%q, %q)", tp, ts, wantTP, wantTS)
 	}
 }
