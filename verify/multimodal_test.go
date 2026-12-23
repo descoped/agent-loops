@@ -12,7 +12,7 @@ import (
 )
 
 type mediaCaptureProvider struct {
-	llmclient.ChatOnly
+	llmclient.NoCalls
 	reqs []llmclient.LlmRequest
 }
 
@@ -21,8 +21,10 @@ func (p *mediaCaptureProvider) Kind() llmclient.ProviderKind { return llmclient.
 func (p *mediaCaptureProvider) AuthMode() llmclient.ProviderAuthMode {
 	return llmclient.AuthModeUnspecified
 }
-func (p *mediaCaptureProvider) Capabilities() llmclient.CapabilitySet {
-	return llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityStructuredOutputs)
+func (p *mediaCaptureProvider) Chat() (llmclient.Chat, bool) { return p, true }
+
+func (p *mediaCaptureProvider) Capabilities() llmclient.ChatCapabilitySet {
+	return llmclient.NewChatCapabilitySet(llmclient.CapabilityStructuredOutputs)
 }
 func (p *mediaCaptureProvider) MinOutputTokens() uint32 { return 1 }
 func (p *mediaCaptureProvider) Close() error            { return nil }

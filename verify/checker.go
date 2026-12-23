@@ -19,7 +19,7 @@ import (
 type CheckerConfig struct {
 	Name           string
 	Router         *agentloops.Router
-	SingleProvider llmclient.LlmProvider
+	SingleProvider llmclient.Provider
 	TurnSelector   agentloops.TurnSelector
 	Instructions   agentloops.Trusted
 	Tools          []agentloops.Tool

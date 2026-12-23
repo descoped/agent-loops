@@ -20,9 +20,9 @@ import (
 )
 
 type scriptedReplaySource struct {
-	llmclient.ChatOnly
+	llmclient.NoCalls
 	kind  llmclient.ProviderKind
-	caps  llmclient.CapabilitySet
+	caps  llmclient.ChatCapabilitySet
 	mu    sync.Mutex
 	resps []llmclient.LlmResponse
 }
@@ -32,8 +32,10 @@ func (p *scriptedReplaySource) Kind() llmclient.ProviderKind { return p.kind }
 func (p *scriptedReplaySource) AuthMode() llmclient.ProviderAuthMode {
 	return llmclient.AuthModeUnspecified
 }
-func (p *scriptedReplaySource) Capabilities() llmclient.CapabilitySet { return p.caps.Clone() }
-func (p *scriptedReplaySource) MinOutputTokens() uint32               { return 1 }
+func (p *scriptedReplaySource) Chat() (llmclient.Chat, bool) { return p, true }
+
+func (p *scriptedReplaySource) Capabilities() llmclient.ChatCapabilitySet { return p.caps.Clone() }
+func (p *scriptedReplaySource) MinOutputTokens() uint32                   { return 1 }
 func (p *scriptedReplaySource) Dispatch(_ context.Context, _ llmclient.LlmRequest) (*llmclient.LlmResponse, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -54,7 +56,7 @@ func (p *scriptedReplaySource) Close() error { return nil }
 
 func recordCassettes(t *testing.T) {
 	t.Helper()
-	caps := llmclient.NewCapabilitySet(llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)
+	caps := llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)
 	sig := "sig-maker-fix"
 	costMaker := "0.0024"
 	costChk := "0.0012"
@@ -67,11 +69,11 @@ func recordCassettes(t *testing.T) {
 			{
 				ModelID: "claude-sonnet-4-6",
 				Content: []llmclient.ContentBlock{
-					llmclient.ThinkingBlock{Text: "Inspect add.go to locate the off-by-one bug.", Signature: &sig},
+					llmclient.ThinkingBlock{Text: "Inspect add.go to locate the off-by-one bug.", Signature: &sig, Provider: llmclient.ProviderKindAnthropic},
 					llmclient.ToolUseBlock{ID: "call-read-add", Name: "read_file", Input: map[string]any{"path": "add.go"}},
 				},
 				FinishReason: llmclient.FinishReasonToolUse{},
-				Usage:        llmclient.TokenUsage{InputTokens: 240, OutputTokens: 40},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(240), OutputTokens: u64Ptr(40)},
 			},
 			// Turn 1: Maker fixes the off-by-one bug via edit_file
 			{
@@ -88,7 +90,7 @@ func recordCassettes(t *testing.T) {
 					},
 				},
 				FinishReason: llmclient.FinishReasonToolUse{},
-				Usage:        llmclient.TokenUsage{InputTokens: 310, OutputTokens: 52},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(310), OutputTokens: u64Ptr(52)},
 			},
 			// Turn 2: Maker runs `go test ./...` via run_command
 			{
@@ -104,21 +106,21 @@ func recordCassettes(t *testing.T) {
 					},
 				},
 				FinishReason: llmclient.FinishReasonToolUse{},
-				Usage:        llmclient.TokenUsage{InputTokens: 360, OutputTokens: 38},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(360), OutputTokens: u64Ptr(38)},
 			},
 			// Turn 3: Maker summarizes fix
 			{
 				ModelID:      "claude-sonnet-4-6",
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "Fixed the off-by-one bug in add.go and verified go test ./... passes."}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 420, OutputTokens: 28},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(420), OutputTokens: u64Ptr(28)},
 			},
 			// Turn 4: Finalize turn returns structured markdown summary with fact citation
 			{
 				ModelID:       "claude-sonnet-4-6",
 				Content:       []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"# Code Maintenance Summary\n\n- Fixed the off-by-one defect in ` + "`Add(a, b)`" + ` inside ` + "`add.go`" + ` (` + "`return a + b + 1`" + ` -> ` + "`return a + b`" + `) per fact-bug-1.\n- Verified ` + "`go test ./...`" + ` exits 0 in the isolated git worktree.\n","citations":["fact-bug-1"]}`}},
 				FinishReason:  llmclient.FinishReasonEndTurn{},
-				Usage:         llmclient.TokenUsage{InputTokens: 460, OutputTokens: 64},
+				Usage:         &llmclient.TokenUsage{InputTokens: u64Ptr(460), OutputTokens: u64Ptr(64)},
 				UpstreamRoute: &llmclient.UpstreamRoute{SettledCostUSD: &costMaker},
 			},
 		},
@@ -139,21 +141,21 @@ func recordCassettes(t *testing.T) {
 					},
 				},
 				FinishReason: llmclient.FinishReasonToolUse{},
-				Usage:        llmclient.TokenUsage{InputTokens: 220, OutputTokens: 22},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(220), OutputTokens: u64Ptr(22)},
 			},
 			// Checker Turn 1: reviews git_diff output
 			{
 				ModelID:      "gpt-5.4",
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "Inspected git_diff: add.go replaces `return a + b + 1` with `return a + b` cleanly."}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 310, OutputTokens: 26},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(310), OutputTokens: u64Ptr(26)},
 			},
 			// Checker Turn 2: finalize structured verdict
 			{
 				ModelID:       "gpt-5.4",
 				Content:       []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"passed":true,"summary":"git_diff confirms add.go fixes the off-by-one defect cleanly and matches the summary","issues":[]}`}},
 				FinishReason:  llmclient.FinishReasonEndTurn{},
-				Usage:         llmclient.TokenUsage{InputTokens: 350, OutputTokens: 36},
+				Usage:         &llmclient.TokenUsage{InputTokens: u64Ptr(350), OutputTokens: u64Ptr(36)},
 				UpstreamRoute: &llmclient.UpstreamRoute{SettledCostUSD: &costChk},
 			},
 		},
@@ -176,7 +178,7 @@ func recordCassettes(t *testing.T) {
 		IdempotencyKey: "maintenance-calc-add-1",
 		RunID:          "run-maintenance-1",
 		Now:            fixedNow,
-		Providers: map[string]llmclient.LlmProvider{
+		Providers: map[string]llmclient.Provider{
 			"anthropic": anthRec,
 			"openai":    oaiRec,
 		},
@@ -440,3 +442,5 @@ func TestLiveConfigAndHelpers(t *testing.T) {
 		t.Fatalf("unexpected stream output: %q", got)
 	}
 }
+
+func u64Ptr(v uint64) *uint64 { return &v }

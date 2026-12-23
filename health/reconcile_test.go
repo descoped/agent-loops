@@ -10,21 +10,22 @@ import (
 )
 
 type stubProvider struct {
-	llmclient.ChatOnly
+	llmclient.NoCalls
 	name     string
 	kind     llmclient.ProviderKind
 	authMode llmclient.ProviderAuthMode
-	caps     llmclient.CapabilitySet
+	caps     llmclient.ChatCapabilitySet
 	models   []llmclient.ModelInfo
 	listErr  error
 }
 
-func (s *stubProvider) Close() error                          { return nil }
-func (s *stubProvider) Name() string                          { return s.name }
-func (s *stubProvider) Kind() llmclient.ProviderKind          { return s.kind }
-func (s *stubProvider) AuthMode() llmclient.ProviderAuthMode  { return s.authMode }
-func (s *stubProvider) Capabilities() llmclient.CapabilitySet { return s.caps }
-func (s *stubProvider) MinOutputTokens() uint32               { return 1 }
+func (s *stubProvider) Close() error                              { return nil }
+func (s *stubProvider) Name() string                              { return s.name }
+func (s *stubProvider) Kind() llmclient.ProviderKind              { return s.kind }
+func (s *stubProvider) AuthMode() llmclient.ProviderAuthMode      { return s.authMode }
+func (s *stubProvider) Chat() (llmclient.Chat, bool)              { return s, true }
+func (s *stubProvider) Capabilities() llmclient.ChatCapabilitySet { return s.caps }
+func (s *stubProvider) MinOutputTokens() uint32                   { return 1 }
 func (s *stubProvider) ListModels(context.Context) ([]llmclient.ModelInfo, error) {
 	if s.listErr != nil {
 		return nil, s.listErr
@@ -71,7 +72,7 @@ func TestReconcileRouterCleanAndInformationalDrift(t *testing.T) {
 			Aliases:       []string{"sonnet"},
 			ContextWindow: 200000,
 			MaxOutput:     16000,
-			Capabilities:  llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs),
+			Capabilities:  llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs),
 		},
 		{
 			// Cataloged but unreferenced by any active role; missing from provider is informational.
@@ -79,14 +80,14 @@ func TestReconcileRouterCleanAndInformationalDrift(t *testing.T) {
 			ID:            "claude-legacy-unused",
 			ContextWindow: 100000,
 			MaxOutput:     8192,
-			Capabilities:  llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion),
+			Capabilities:  llmclient.NewChatCapabilitySet(),
 		},
 		{
 			Provider:      "openai",
 			ID:            "gpt-5",
 			ContextWindow: 200000,
 			MaxOutput:     16000,
-			Capabilities:  llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse),
+			Capabilities:  llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse),
 		},
 	}
 
@@ -97,12 +98,12 @@ func TestReconcileRouterCleanAndInformationalDrift(t *testing.T) {
 			"maker":   {Target: "sonnet", MaxTokens: 1024},
 			"checker": {Target: "gpt-5", MaxTokens: 1024},
 		},
-	}, map[string]llmclient.LlmProvider{
+	}, map[string]llmclient.Provider{
 		"ant": &stubProvider{
 			name:     "anthropic",
 			kind:     llmclient.ProviderKindAnthropic,
 			authMode: llmclient.AuthModeAPIKey,
-			caps:     llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse),
+			caps:     llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse),
 			models: []llmclient.ModelInfo{
 				{
 					ID:                "claude-sonnet-4-6",
@@ -117,7 +118,7 @@ func TestReconcileRouterCleanAndInformationalDrift(t *testing.T) {
 			name:     "openai",
 			kind:     llmclient.ProviderKindOpenAI,
 			authMode: llmclient.AuthModeAPIKey,
-			caps:     llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse),
+			caps:     llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse),
 			models: []llmclient.ModelInfo{
 				{ID: "gpt-5", ToolUse: boolPtr(true)},
 			},
@@ -170,8 +171,8 @@ func TestReconcileRouterCleanAndInformationalDrift(t *testing.T) {
 func TestReconcileRouterBlockingUnlistedFallbackModel(t *testing.T) {
 	pAnt := mustProfile(t, llmclient.ProviderProfileParams{ID: "ant", Kind: llmclient.ProviderKindAnthropic})
 	catalog := []llmclient.ModelSpec{
-		{Provider: "anthropic", ID: "claude-sonnet-4-6", ContextWindow: 200000, MaxOutput: 16000, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
-		{Provider: "anthropic", ID: "claude-retired-fb", ContextWindow: 200000, MaxOutput: 16000, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+		{Provider: "anthropic", ID: "claude-sonnet-4-6", ContextWindow: 200000, MaxOutput: 16000, Capabilities: llmclient.NewChatCapabilitySet()},
+		{Provider: "anthropic", ID: "claude-retired-fb", ContextWindow: 200000, MaxOutput: 16000, Capabilities: llmclient.NewChatCapabilitySet()},
 	}
 	router, err := agentloops.NewRouterFromProviders(agentloops.RouterConfig{
 		Profiles: []*llmclient.ProviderProfile{pAnt},
@@ -179,12 +180,12 @@ func TestReconcileRouterBlockingUnlistedFallbackModel(t *testing.T) {
 		Roles: map[string]agentloops.RoleConfig{
 			"maker": {Target: "claude-sonnet-4-6", Fallback: []string{"claude-retired-fb"}, MaxTokens: 512},
 		},
-	}, map[string]llmclient.LlmProvider{
+	}, map[string]llmclient.Provider{
 		"ant": &stubProvider{
 			name:     "anthropic",
 			kind:     llmclient.ProviderKindAnthropic,
 			authMode: llmclient.AuthModeAPIKey,
-			caps:     llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion),
+			caps:     llmclient.NewChatCapabilitySet(),
 			models:   []llmclient.ModelInfo{{ID: "claude-sonnet-4-6"}},
 		},
 	}, nil, "")
@@ -207,9 +208,9 @@ func TestReconcileRouterUnsupportedAndErrors(t *testing.T) {
 	pErr := mustProfile(t, llmclient.ProviderProfileParams{ID: "ant-revoked", Kind: llmclient.ProviderKindAnthropic})
 
 	catalog := []llmclient.ModelSpec{
-		{Provider: "gemini", ID: "gemini-2.5-pro", ContextWindow: 200000, MaxOutput: 16000, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
-		{Provider: "openai", ID: "gpt-5", ContextWindow: 200000, MaxOutput: 16000, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
-		{Provider: "anthropic", ID: "claude-sonnet-4-6", ContextWindow: 200000, MaxOutput: 16000, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+		{Provider: "gemini", ID: "gemini-2.5-pro", ContextWindow: 200000, MaxOutput: 16000, Capabilities: llmclient.NewChatCapabilitySet()},
+		{Provider: "openai", ID: "gpt-5", ContextWindow: 200000, MaxOutput: 16000, Capabilities: llmclient.NewChatCapabilitySet()},
+		{Provider: "anthropic", ID: "claude-sonnet-4-6", ContextWindow: 200000, MaxOutput: 16000, Capabilities: llmclient.NewChatCapabilitySet()},
 	}
 
 	replay := llmclient.NewReplayProvider(llmclient.ProviderKindOpenAI, llmclient.LlmCassette{})
@@ -229,7 +230,7 @@ func TestReconcileRouterUnsupportedAndErrors(t *testing.T) {
 			"maker":   {Target: "gemini-2.5-pro", MaxTokens: 512},
 			"checker": {Target: "gpt-5", MaxTokens: 512},
 		},
-	}, map[string]llmclient.LlmProvider{
+	}, map[string]llmclient.Provider{
 		"gem-vertex": gemVertex,
 		"replay-oai": replay,
 	}, nil, "")
@@ -258,12 +259,12 @@ func TestReconcileRouterUnsupportedAndErrors(t *testing.T) {
 			"maker":   {Target: "claude-sonnet-4-6", MaxTokens: 512},
 			"checker": {Target: "gpt-5", MaxTokens: 512},
 		},
-	}, map[string]llmclient.LlmProvider{
+	}, map[string]llmclient.Provider{
 		"ant-revoked": &stubProvider{
 			name:     "anthropic",
 			kind:     llmclient.ProviderKindAnthropic,
 			authMode: llmclient.AuthModeAPIKey,
-			caps:     llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion),
+			caps:     llmclient.NewChatCapabilitySet(),
 			listErr:  llmclient.NewStatusError(401, "invalid api key"),
 		},
 		"replay-oai": replay, // already closed -> ConfigurationError("provider is closed") -> StatusError
@@ -297,8 +298,8 @@ func TestReconcileRouterRespectsProfileServesScoping(t *testing.T) {
 		Serves:  []string{"model-b"},
 	})
 	catalog := []llmclient.ModelSpec{
-		{Provider: "openai", ID: "model-a", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
-		{Provider: "openai", ID: "model-b", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)},
+		{Provider: "openai", ID: "model-a", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewChatCapabilitySet()},
+		{Provider: "openai", ID: "model-b", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewChatCapabilitySet()},
 	}
 	router, err := agentloops.NewRouterFromProviders(agentloops.RouterConfig{
 		Profiles: []*llmclient.ProviderProfile{pA, pB},
@@ -307,19 +308,19 @@ func TestReconcileRouterRespectsProfileServesScoping(t *testing.T) {
 			"maker":   {Target: "model-a", MaxTokens: 512},
 			"checker": {Target: "model-b", MaxTokens: 512},
 		},
-	}, map[string]llmclient.LlmProvider{
+	}, map[string]llmclient.Provider{
 		"compat-a": &stubProvider{
 			name:     "compat-a",
 			kind:     llmclient.ProviderKindOpenAICompatible,
 			authMode: llmclient.AuthModeAPIKey,
-			caps:     llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion),
+			caps:     llmclient.NewChatCapabilitySet(),
 			models:   []llmclient.ModelInfo{{ID: "model-a"}},
 		},
 		"compat-b": &stubProvider{
 			name:     "compat-b",
 			kind:     llmclient.ProviderKindOpenAICompatible,
 			authMode: llmclient.AuthModeAPIKey,
-			caps:     llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion),
+			caps:     llmclient.NewChatCapabilitySet(),
 			models:   []llmclient.ModelInfo{{ID: "model-b"}},
 		},
 	}, nil, "")

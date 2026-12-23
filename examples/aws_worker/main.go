@@ -10,7 +10,7 @@
 //
 // For offline execution without credentials, this example uses an in-memory
 // StateStore (which provides per-warm-container idempotency only, not
-// cross-container deduplication) and a deterministic local LlmProvider stub so
+// cross-container deduplication) and a deterministic local Provider stub so
 // arbitrary Lambda event payloads can be tested without cassette digest
 // coupling. In production on AWS, swap the memory store/sink/killswitch for
 // adapters/s3 (NewStateStore, NewTraceSink, NewKillSwitch) and wire
@@ -46,28 +46,30 @@ type workerOutput struct {
 	Traces     int                   `json:"traces"`
 }
 
-// offlineDemoProvider is a minimal offline LlmProvider for runnable examples
+// offlineDemoProvider is a minimal offline Provider for runnable examples
 // and tests without network access or API keys.
 type offlineDemoProvider struct {
-	llmclient.ChatOnly
+	llmclient.NoCalls
 }
 
 func (p *offlineDemoProvider) Close() error                         { return nil }
 func (p *offlineDemoProvider) Name() string                         { return "offline-demo" }
 func (p *offlineDemoProvider) Kind() llmclient.ProviderKind         { return llmclient.ProviderKindOpenAI }
 func (p *offlineDemoProvider) AuthMode() llmclient.ProviderAuthMode { return llmclient.AuthModeAPIKey }
+func (p *offlineDemoProvider) Chat() (llmclient.Chat, bool)         { return p, true }
 func (p *offlineDemoProvider) MinOutputTokens() uint32              { return 1 }
-func (p *offlineDemoProvider) Capabilities() llmclient.CapabilitySet {
-	return llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse)
+func (p *offlineDemoProvider) Capabilities() llmclient.ChatCapabilitySet {
+	return llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse)
 }
 func (p *offlineDemoProvider) ListModels(context.Context) ([]llmclient.ModelInfo, error) {
 	return []llmclient.ModelInfo{{ID: "gpt-5-mini"}}, nil
 }
 func (p *offlineDemoProvider) Dispatch(_ context.Context, _ llmclient.LlmRequest) (*llmclient.LlmResponse, error) {
+	in, out := uint64(42), uint64(12)
 	return &llmclient.LlmResponse{
 		Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "Checked repository status: no pending dependency alerts."}},
 		FinishReason: llmclient.FinishReasonEndTurn{},
-		Usage:        llmclient.TokenUsage{InputTokens: 42, OutputTokens: 12},
+		Usage:        &llmclient.TokenUsage{InputTokens: &in, OutputTokens: &out},
 	}, nil
 }
 func (p *offlineDemoProvider) DispatchStream(context.Context, llmclient.LlmRequest) (*llmclient.ChunkStream, error) {
@@ -94,7 +96,7 @@ func newOfflineWorker() (*worker, error) {
 			ID:            "gpt-5-mini",
 			ContextWindow: 128000,
 			MaxOutput:     4096,
-			Capabilities:  llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse),
+			Capabilities:  llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse),
 		},
 	}
 
@@ -106,7 +108,7 @@ func newOfflineWorker() (*worker, error) {
 		Roles: map[string]agentloops.RoleConfig{
 			"worker": {Target: "gpt-5-mini", MaxTokens: 256},
 		},
-	}, map[string]llmclient.LlmProvider{"demo-openai": &offlineDemoProvider{}}, nil, "")
+	}, map[string]llmclient.Provider{"demo-openai": &offlineDemoProvider{}}, nil, "")
 	if err != nil {
 		return nil, err
 	}

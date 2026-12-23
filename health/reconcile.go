@@ -1,5 +1,5 @@
 // Package health provides opt-in pre-flight catalog reconciliation for
-// agent-loops Routers backed by llmclient.LlmProvider.ListModels and
+// agent-loops Routers backed by llmclient.Provider.ListModels and
 // llmclient.ReconcileCatalog.
 //
 // ReconcileRouter is strictly opt-in: it is never called implicitly during
@@ -40,7 +40,7 @@ const (
 // ModelInfo.
 type CapabilityMismatch struct {
 	Model      string
-	Capability llmclient.ProviderCapability
+	Capability llmclient.ChatCapability
 	CatalogHas bool
 	Published  bool
 }
@@ -203,7 +203,7 @@ func reconcileProfile(
 	return pr
 }
 
-func isUnsupportedListModels(prov llmclient.LlmProvider, err error) bool {
+func isUnsupportedListModels(prov llmclient.Provider, err error) bool {
 	perr, ok := errors.AsType[*llmclient.LlmProviderError](err)
 	if !ok {
 		return false
@@ -271,7 +271,7 @@ func findCapabilityMismatches(kind llmclient.ProviderKind, catalog []llmclient.M
 	return mismatches
 }
 
-func checkCap(dst []CapabilityMismatch, spec llmclient.ModelSpec, capKey llmclient.ProviderCapability, published *bool) []CapabilityMismatch {
+func checkCap(dst []CapabilityMismatch, spec llmclient.ModelSpec, capKey llmclient.ChatCapability, published *bool) []CapabilityMismatch {
 	if published == nil {
 		return dst
 	}

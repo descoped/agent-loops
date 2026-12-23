@@ -69,21 +69,28 @@ func FormatUntrusted(u Untrusted) string {
 		src, hex.EncodeToString(sum[:]), mediaAttr, neutralizeUntrustedTags(u.Content))
 }
 
-func mediaBlockSHA256(m llmclient.MediaBlock) string {
+func mediaSourceInfo(m llmclient.MediaBlock) (payload string, size int, ok bool) {
 	var src llmclient.MediaSource
 	switch b := m.(type) {
 	case llmclient.ImageBlock:
 		src = b.Source
 	case llmclient.DocumentBlock:
 		src = b.Source
+	default:
+		return "", 0, false
 	}
-	var payload string
 	switch s := src.(type) {
 	case llmclient.Base64Source:
-		payload = s.MediaType + ":" + s.Data
+		return s.MediaType + ":" + s.Data, len(s.Data), true
 	case llmclient.URLSource:
-		payload = s.URL
+		return s.URL, len(s.URL), true
+	default:
+		return "", 0, false
 	}
+}
+
+func mediaBlockSHA256(m llmclient.MediaBlock) string {
+	payload, _, _ := mediaSourceInfo(m)
 	sum := sha256.Sum256([]byte(payload))
 	return hex.EncodeToString(sum[:])
 }

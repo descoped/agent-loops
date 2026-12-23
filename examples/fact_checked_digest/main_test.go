@@ -18,9 +18,9 @@ import (
 )
 
 type scriptedReplaySource struct {
-	llmclient.ChatOnly
+	llmclient.NoCalls
 	kind  llmclient.ProviderKind
-	caps  llmclient.CapabilitySet
+	caps  llmclient.ChatCapabilitySet
 	mu    sync.Mutex
 	resps []llmclient.LlmResponse
 }
@@ -30,8 +30,10 @@ func (p *scriptedReplaySource) Kind() llmclient.ProviderKind { return p.kind }
 func (p *scriptedReplaySource) AuthMode() llmclient.ProviderAuthMode {
 	return llmclient.AuthModeUnspecified
 }
-func (p *scriptedReplaySource) Capabilities() llmclient.CapabilitySet { return p.caps.Clone() }
-func (p *scriptedReplaySource) MinOutputTokens() uint32               { return 1 }
+func (p *scriptedReplaySource) Chat() (llmclient.Chat, bool) { return p, true }
+
+func (p *scriptedReplaySource) Capabilities() llmclient.ChatCapabilitySet { return p.caps.Clone() }
+func (p *scriptedReplaySource) MinOutputTokens() uint32                   { return 1 }
 func (p *scriptedReplaySource) Dispatch(_ context.Context, _ llmclient.LlmRequest) (*llmclient.LlmResponse, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -52,7 +54,7 @@ func (p *scriptedReplaySource) Close() error { return nil }
 
 func recordCassettes(t *testing.T) {
 	t.Helper()
-	caps := llmclient.NewCapabilitySet(llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)
+	caps := llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)
 	sig := "sig-maker-rev0"
 	costMaker := "0.0018"
 	costRev := "0.0009"
@@ -66,25 +68,25 @@ func recordCassettes(t *testing.T) {
 			{
 				ModelID: "claude-sonnet-4-6",
 				Content: []llmclient.ContentBlock{
-					llmclient.ThinkingBlock{Text: "Read notes.md first.", Signature: &sig},
+					llmclient.ThinkingBlock{Text: "Read notes.md first.", Signature: &sig, Provider: llmclient.ProviderKindAnthropic},
 					llmclient.ToolUseBlock{ID: "call-read-1", Name: "read_file", Input: map[string]any{"path": "notes.md"}},
 				},
 				FinishReason: llmclient.FinishReasonToolUse{},
-				Usage:        llmclient.TokenUsage{InputTokens: 120, OutputTokens: 35},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(120), OutputTokens: u64Ptr(35)},
 			},
 			// Turn 1: Maker drafts prose
 			{
 				ModelID:      "claude-sonnet-4-6",
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "Drafted initial release digest."}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 180, OutputTokens: 28},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(180), OutputTokens: u64Ptr(28)},
 			},
 			// Turn 2: Finalize turn (intentionally cites unknown fact-999 so FactVerifier rejects)
 			{
 				ModelID:       "claude-sonnet-4-6",
 				Content:       []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"# Weekly Digest\n\n- v0.1.0 core loop and stores landed.\n- Unverified claim.\n","citations":["fact-1","fact-999"]}`}},
 				FinishReason:  llmclient.FinishReasonEndTurn{},
-				Usage:         llmclient.TokenUsage{InputTokens: 210, OutputTokens: 45},
+				Usage:         &llmclient.TokenUsage{InputTokens: u64Ptr(210), OutputTokens: u64Ptr(45)},
 				UpstreamRoute: &llmclient.UpstreamRoute{SettledCostUSD: &costMaker},
 			},
 		},
@@ -99,13 +101,13 @@ func recordCassettes(t *testing.T) {
 				ModelID:      "gpt-5.4",
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "Found unverified citation fact-999."}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 140, OutputTokens: 20},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(140), OutputTokens: u64Ptr(20)},
 			},
 			{
 				ModelID:       "gpt-5.4",
 				Content:       []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"passed":false,"summary":"unverified claim","issues":[{"severity":"error","code":"unsupported_claim","message":"Remove unverified claim and cite fact-2 for offline replay tests.","evidence_ref":"fact-999"}]}`}},
 				FinishReason:  llmclient.FinishReasonEndTurn{},
-				Usage:         llmclient.TokenUsage{InputTokens: 165, OutputTokens: 42},
+				Usage:         &llmclient.TokenUsage{InputTokens: u64Ptr(165), OutputTokens: u64Ptr(42)},
 				UpstreamRoute: &llmclient.UpstreamRoute{SettledCostUSD: &costChk},
 			},
 			// Round 1 Revision (fresh cross-vendor conversation on openai/gpt-5.4-mini)
@@ -113,19 +115,19 @@ func recordCassettes(t *testing.T) {
 				ModelID:      "gpt-5.4-mini",
 				Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "call-read-2", Name: "read_file", Input: map[string]any{"path": "notes.md"}}},
 				FinishReason: llmclient.FinishReasonToolUse{},
-				Usage:        llmclient.TokenUsage{InputTokens: 190, OutputTokens: 24},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(190), OutputTokens: u64Ptr(24)},
 			},
 			{
 				ModelID:      "gpt-5.4-mini",
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "Revised digest using only verified facts fact-1 and fact-2."}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 230, OutputTokens: 26},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(230), OutputTokens: u64Ptr(26)},
 			},
 			{
 				ModelID:       "gpt-5.4-mini",
 				Content:       []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"# Weekly Digest\n\n- Release v0.1.0 completed core loop and zero-dep store milestones (fact-1).\n- All integration tests execute offline via replay cassettes (fact-2).\n","citations":["fact-1","fact-2"]}`}},
 				FinishReason:  llmclient.FinishReasonEndTurn{},
-				Usage:         llmclient.TokenUsage{InputTokens: 260, OutputTokens: 52},
+				Usage:         &llmclient.TokenUsage{InputTokens: u64Ptr(260), OutputTokens: u64Ptr(52)},
 				UpstreamRoute: &llmclient.UpstreamRoute{SettledCostUSD: &costRev},
 			},
 			// Round 1 Checker: verifies revised digest -> Passed=true
@@ -133,13 +135,13 @@ func recordCassettes(t *testing.T) {
 				ModelID:      "gpt-5.4",
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "All claims match fact-1 and fact-2."}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 160, OutputTokens: 18},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(160), OutputTokens: u64Ptr(18)},
 			},
 			{
 				ModelID:       "gpt-5.4",
 				Content:       []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"passed":true,"summary":"all claims grounded in cited facts","issues":[]}`}},
 				FinishReason:  llmclient.FinishReasonEndTurn{},
-				Usage:         llmclient.TokenUsage{InputTokens: 185, OutputTokens: 28},
+				Usage:         &llmclient.TokenUsage{InputTokens: u64Ptr(185), OutputTokens: u64Ptr(28)},
 				UpstreamRoute: &llmclient.UpstreamRoute{SettledCostUSD: &costChk},
 			},
 		},
@@ -154,7 +156,7 @@ func recordCassettes(t *testing.T) {
 		t.Fatalf("seedWorkspace: %v", err)
 	}
 	fixedNow := func() time.Time { return time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC) }
-	if _, err := runDigest(context.Background(), filepath.Join(tmp, "state"), wsDir, "weekly-digest-2026-w51", "run-digest-1", fixedNow, map[string]llmclient.LlmProvider{
+	if _, err := runDigest(context.Background(), filepath.Join(tmp, "state"), wsDir, "weekly-digest-2026-w51", "run-digest-1", fixedNow, map[string]llmclient.Provider{
 		"anthropic": anthRec,
 		"openai":    oaiRec,
 	}); err != nil {
@@ -262,3 +264,5 @@ func TestFactCheckedDigestEndToEndOffline(t *testing.T) {
 		t.Fatalf("expected StopShortCircuited with 0 tokens, got stop=%s tokens=%d", dupOut.Result.StopReason, dupOut.Result.Usage.TotalTokens())
 	}
 }
+
+func u64Ptr(v uint64) *uint64 { return &v }

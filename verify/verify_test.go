@@ -44,9 +44,9 @@ func (s stubTool) Execute(_ context.Context, _ json.RawMessage) (agentloops.Tool
 }
 
 type scriptedProvider struct {
-	llmclient.ChatOnly
+	llmclient.NoCalls
 	kind  llmclient.ProviderKind
-	caps  llmclient.CapabilitySet
+	caps  llmclient.ChatCapabilitySet
 	mu    sync.Mutex
 	reqs  []llmclient.LlmRequest
 	resps []llmclient.LlmResponse
@@ -57,8 +57,10 @@ func (p *scriptedProvider) Kind() llmclient.ProviderKind { return p.kind }
 func (p *scriptedProvider) AuthMode() llmclient.ProviderAuthMode {
 	return llmclient.AuthModeUnspecified
 }
-func (p *scriptedProvider) Capabilities() llmclient.CapabilitySet { return p.caps.Clone() }
-func (p *scriptedProvider) MinOutputTokens() uint32               { return 1 }
+func (p *scriptedProvider) Chat() (llmclient.Chat, bool) { return p, true }
+
+func (p *scriptedProvider) Capabilities() llmclient.ChatCapabilitySet { return p.caps.Clone() }
+func (p *scriptedProvider) MinOutputTokens() uint32                   { return 1 }
 func (p *scriptedProvider) Dispatch(_ context.Context, req llmclient.LlmRequest) (*llmclient.LlmResponse, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -167,7 +169,7 @@ func TestFactVerifier(t *testing.T) {
 }
 
 func TestCheckerRefusesNonReadOnlyTools(t *testing.T) {
-	prov := &scriptedProvider{kind: llmclient.ProviderKindOpenAI, caps: llmclient.NewCapabilitySet(llmclient.CapabilityStructuredOutputs)}
+	prov := &scriptedProvider{kind: llmclient.ProviderKindOpenAI, caps: llmclient.NewChatCapabilitySet(llmclient.CapabilityStructuredOutputs)}
 	base := func(tools ...agentloops.Tool) verify.CheckerConfig {
 		return verify.CheckerConfig{
 			SingleProvider: prov,
@@ -204,19 +206,19 @@ func TestCheckerStructuredOutputAndCoerceViaToolUse(t *testing.T) {
 	// 1. Structured output path (CapabilityStructuredOutputs present).
 	provStruct := &scriptedProvider{
 		kind: llmclient.ProviderKindOpenAI,
-		caps: llmclient.NewCapabilitySet(llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs),
+		caps: llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs),
 		resps: []llmclient.LlmResponse{
 			{
 				ModelID:      "gpt-5.4",
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "All claims verified."}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 40, OutputTokens: 10},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(40), OutputTokens: u64Ptr(10)},
 			},
 			{
 				ModelID:      "gpt-5.4",
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"passed":true,"summary":"verified","issues":[]}`}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 50, OutputTokens: 15},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(50), OutputTokens: u64Ptr(15)},
 			},
 		},
 	}
@@ -246,7 +248,7 @@ func TestCheckerStructuredOutputAndCoerceViaToolUse(t *testing.T) {
 	// 2. CoerceViaToolUse fallback path (model lacks CapabilityStructuredOutputs).
 	provCoerce := &scriptedProvider{
 		kind: llmclient.ProviderKindAnthropic,
-		caps: llmclient.NewCapabilitySet(llmclient.CapabilityToolUse),
+		caps: llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse),
 		resps: []llmclient.LlmResponse{
 			{
 				ModelID: "claude-sonnet-4-6",
@@ -262,7 +264,7 @@ func TestCheckerStructuredOutputAndCoerceViaToolUse(t *testing.T) {
 					},
 				}},
 				FinishReason: llmclient.FinishReasonToolUse{},
-				Usage:        llmclient.TokenUsage{InputTokens: 45, OutputTokens: 20},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(45), OutputTokens: u64Ptr(20)},
 			},
 		},
 	}
@@ -280,3 +282,5 @@ func TestCheckerStructuredOutputAndCoerceViaToolUse(t *testing.T) {
 		t.Fatalf("coerced checker got v=%+v err=%v", v2, err)
 	}
 }
+
+func u64Ptr(v uint64) *uint64 { return &v }

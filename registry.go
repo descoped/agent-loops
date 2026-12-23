@@ -20,18 +20,12 @@ type ToolOption func(*llmclient.ToolDefinition)
 
 // WithStrict explicitly sets ToolDefinition.Strict (true or false).
 func WithStrict(strict bool) ToolOption {
-	return func(d *llmclient.ToolDefinition) {
-		v := strict
-		d.Strict = &v
-	}
+	return func(d *llmclient.ToolDefinition) { d.Strict = &strict }
 }
 
 // WithDeferLoading sets ToolDefinition.DeferLoading for use with llmclient.ToolSearchTool.
 func WithDeferLoading(deferLoading bool) ToolOption {
-	return func(d *llmclient.ToolDefinition) {
-		v := deferLoading
-		d.DeferLoading = &v
-	}
+	return func(d *llmclient.ToolDefinition) { d.DeferLoading = &deferLoading }
 }
 
 // NewTypedTool wraps a typed Go handler with explicit JSON Schema and strict JSON decoding.

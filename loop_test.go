@@ -63,7 +63,7 @@ func testArtifactSchema() *agentloops.ArtifactSchema {
 
 func TestLoopAppendOnlyAndStructuredFinalize(t *testing.T) {
 	prov := newStubProvider("oai", llmclient.ProviderKindOpenAI,
-		llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)
+		llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)
 
 	prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
 		switch callIdx {
@@ -71,21 +71,21 @@ func TestLoopAppendOnlyAndStructuredFinalize(t *testing.T) {
 			return &llmclient.LlmResponse{
 				Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "call-1", Name: "lookup", Input: map[string]any{"id": "42"}}},
 				FinishReason: llmclient.FinishReasonToolUse{},
-				Usage:        llmclient.TokenUsage{InputTokens: 20, OutputTokens: 10},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(20), OutputTokens: u64Ptr(10)},
 				ModelID:      req.Model,
 			}, nil
 		case 1:
 			return &llmclient.LlmResponse{
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "Draft complete."}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 40, OutputTokens: 12},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(40), OutputTokens: u64Ptr(12)},
 				ModelID:      req.Model,
 			}, nil
 		case 2:
 			return &llmclient.LlmResponse{
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"content":"Final report for Ada","citations":["doc/42"],"metadata":{"author":"Ada"}}`}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 60, OutputTokens: 18},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(60), OutputTokens: u64Ptr(18)},
 				ModelID:      req.Model,
 				UpstreamRoute: &llmclient.UpstreamRoute{
 					SettledCostUSD: strPtr("0.0042"),
@@ -189,20 +189,20 @@ func TestLoopAppendOnlyAndStructuredFinalize(t *testing.T) {
 
 func TestLoopCoerceViaToolUseFinalizeAndEarlyCall(t *testing.T) {
 	t.Run("finalize turn coerces via tool_use when structured_outputs unsupported", func(t *testing.T) {
-		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse)
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityToolUse)
 		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
 			if callIdx == 0 {
 				return &llmclient.LlmResponse{
 					Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "All done"}},
 					FinishReason: llmclient.FinishReasonEndTurn{},
-					Usage:        llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5},
+					Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)},
 					ModelID:      req.Model,
 				}, nil
 			}
 			return &llmclient.LlmResponse{
 				Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "fin-1", Name: "emit_report", Input: map[string]any{"summary": "Ada summary"}}},
 				FinishReason: llmclient.FinishReasonToolUse{},
-				Usage:        llmclient.TokenUsage{InputTokens: 20, OutputTokens: 8},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(20), OutputTokens: u64Ptr(8)},
 				ModelID:      req.Model,
 			}, nil
 		}
@@ -238,12 +238,12 @@ func TestLoopCoerceViaToolUseFinalizeAndEarlyCall(t *testing.T) {
 	})
 
 	t.Run("early model call to coerce tool completes immediately", func(t *testing.T) {
-		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse)
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityToolUse)
 		prov.handler = func(_ context.Context, req llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
 			return &llmclient.LlmResponse{
 				Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "early-1", Name: "emit_report", Input: map[string]any{"content": "Early finish"}}},
 				FinishReason: llmclient.FinishReasonToolUse{},
-				Usage:        llmclient.TokenUsage{InputTokens: 10, OutputTokens: 6},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(6)},
 				ModelID:      req.Model,
 			}, nil
 		}
@@ -275,14 +275,14 @@ func TestLoopCompactorStripsThinkingAndResetsTokenEstimate(t *testing.T) {
 					llmclient.ToolUseBlock{ID: "t1", Name: "echo", Input: map[string]any{"v": "a"}, Signature: &sig},
 				},
 				FinishReason: llmclient.FinishReasonToolUse{},
-				Usage:        llmclient.TokenUsage{InputTokens: 450, OutputTokens: 50}, // total=500; without compaction reset next turn would exceed MaxTotalTokens=800!
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(450), OutputTokens: u64Ptr(50)}, // total=500; without compaction reset next turn would exceed MaxTotalTokens=800!
 				ModelID:      req.Model,
 			}, nil
 		}
 		return &llmclient.LlmResponse{
 			Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "compacted answer"}},
 			FinishReason: llmclient.FinishReasonEndTurn{},
-			Usage:        llmclient.TokenUsage{InputTokens: 30, OutputTokens: 10},
+			Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(30), OutputTokens: u64Ptr(10)},
 			ModelID:      req.Model,
 		}, nil
 	}
@@ -371,14 +371,14 @@ func TestLoopEntryHistorySameKindCheck(t *testing.T) {
 	pCompat1 := mustProfile(t, llmclient.ProviderProfileParams{ID: "c1", Kind: llmclient.ProviderKindOpenAICompatible, BaseURL: strPtr("http://127.0.0.1:8001"), Serves: []string{"m1"}})
 	cfg := agentloops.RouterConfig{
 		Profiles: []*llmclient.ProviderProfile{pCompat1},
-		Catalog:  []llmclient.ModelSpec{{Provider: "openai", ID: "m1", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)}},
+		Catalog:  []llmclient.ModelSpec{{Provider: "openai", ID: "m1", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewChatCapabilitySet()}},
 		Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "m1", MaxTokens: 64}},
 	}
 
 	for _, tc := range opaqueCases {
 		t.Run(tc.name, func(t *testing.T) {
 			prov := newStubProvider("c1", llmclient.ProviderKindOpenAICompatible)
-			r, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{"c1": prov}, nil, "r")
+			r, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.Provider{"c1": prov}, nil, "r")
 			if err != nil {
 				t.Fatalf("NewRouterFromProviders: %v", err)
 			}
@@ -422,9 +422,9 @@ func TestLoopSameKindMultiModelSucceedsAndMidSwitchFailsClosed(t *testing.T) {
 	pOAI := mustProfile(t, llmclient.ProviderProfileParams{ID: "oai", Kind: llmclient.ProviderKindOpenAI})
 	pAnt := mustProfile(t, llmclient.ProviderProfileParams{ID: "ant", Kind: llmclient.ProviderKindAnthropic})
 	catalog := []llmclient.ModelSpec{
-		{Provider: "openai", ID: "m-fast", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse)},
-		{Provider: "openai", ID: "m-strong", ContextWindow: 64000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse)},
-		{Provider: "anthropic", ID: "m-ant", ContextWindow: 64000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse)},
+		{Provider: "openai", ID: "m-fast", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse)},
+		{Provider: "openai", ID: "m-strong", ContextWindow: 64000, MaxOutput: 4096, Capabilities: llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse)},
+		{Provider: "anthropic", ID: "m-ant", ContextWindow: 64000, MaxOutput: 4096, Capabilities: llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse)},
 	}
 	cfg := agentloops.RouterConfig{
 		Profiles: []*llmclient.ProviderProfile{pOAI, pAnt},
@@ -459,7 +459,7 @@ func TestLoopSameKindMultiModelSucceedsAndMidSwitchFailsClosed(t *testing.T) {
 				ModelID:      req.Model,
 			}, nil
 		}
-		r, _ := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{"oai": oaiProv, "ant": newStubProvider("ant", llmclient.ProviderKindAnthropic)}, nil, "r")
+		r, _ := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.Provider{"oai": oaiProv, "ant": newStubProvider("ant", llmclient.ProviderKindAnthropic)}, nil, "r")
 		sel := agentloops.TurnSelectorFunc(func(_ context.Context, tc agentloops.TurnContext) (agentloops.TurnTarget, error) {
 			if tc.TurnIndex == 0 {
 				return agentloops.TurnTarget{ModelOrAlias: "fast"}, nil
@@ -484,7 +484,7 @@ func TestLoopSameKindMultiModelSucceedsAndMidSwitchFailsClosed(t *testing.T) {
 			}, nil
 		}
 		antProv := newStubProvider("ant", llmclient.ProviderKindAnthropic)
-		r, _ := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{"oai": oaiProv, "ant": antProv}, nil, "r")
+		r, _ := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.Provider{"oai": oaiProv, "ant": antProv}, nil, "r")
 		sel := agentloops.TurnSelectorFunc(func(_ context.Context, tc agentloops.TurnContext) (agentloops.TurnTarget, error) {
 			if tc.TurnIndex == 0 {
 				return agentloops.TurnTarget{ModelOrAlias: "fast"}, nil
@@ -768,7 +768,7 @@ func TestLoopKillSwitchAndTraceRequiredAndSharedRun(t *testing.T) {
 	t.Run("SharedRunFromContext shares tracker and skips parent FlushTrace", func(t *testing.T) {
 		sink := &memTraceSink{}
 		tracker := agentloops.NewBudgetTracker(agentloops.Budget{MaxTurns: 2, CheckerReserve: agentloops.Reserve{Turns: 1}})
-		tracker.RecordTurn(llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5}) // 1 turn used; only checker can use turn 2.
+		tracker.RecordTurn(&llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)}) // 1 turn used; only checker can use turn 2.
 		ctx := agentloops.WithSharedRun(context.Background(), agentloops.SharedRun{
 			Tracker: tracker, RunID: "shared-run", ThreadID: "shared-thread", TraceSink: sink, IsChecker: true,
 		})
@@ -798,7 +798,7 @@ func TestLoopNeverTracesCredentials(t *testing.T) {
 	sink := &memTraceSink{}
 	r, err := agentloops.NewRouter(agentloops.RouterConfig{
 		Profiles: []*llmclient.ProviderProfile{prof},
-		Catalog:  []llmclient.ModelSpec{{Provider: "openai", ID: "ada-1", ContextWindow: 16000, MaxOutput: 2048, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion)}},
+		Catalog:  []llmclient.ModelSpec{{Provider: "openai", ID: "ada-1", ContextWindow: 16000, MaxOutput: 2048, Capabilities: llmclient.NewChatCapabilitySet()}},
 		Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "ada-1", MaxTokens: 64}},
 	}, map[string]*llmclient.ProviderCredential{"local": cred}, sink, "run-sec")
 	if err != nil {
@@ -831,14 +831,14 @@ func TestLoopEndToEndCassetteReplay(t *testing.T) {
 			return &llmclient.LlmResponse{
 				Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "c1", Name: "greet", Input: map[string]any{"name": "Ada"}}},
 				FinishReason: llmclient.FinishReasonToolUse{},
-				Usage:        llmclient.TokenUsage{InputTokens: 25, OutputTokens: 10},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(25), OutputTokens: u64Ptr(10)},
 				ModelID:      req.Model,
 			}, nil
 		}
 		return &llmclient.LlmResponse{
 			Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "Cassette says: Hello, Ada!"}},
 			FinishReason: llmclient.FinishReasonEndTurn{},
-			Usage:        llmclient.TokenUsage{InputTokens: 45, OutputTokens: 9},
+			Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(45), OutputTokens: u64Ptr(9)},
 			ModelID:      req.Model,
 		}, nil
 	}
@@ -846,7 +846,7 @@ func TestLoopEndToEndCassetteReplay(t *testing.T) {
 	prof := mustProfile(t, llmclient.ProviderProfileParams{ID: "oai", Kind: llmclient.ProviderKindOpenAI, Serves: []string{"m-oai"}})
 	rcfg := agentloops.RouterConfig{
 		Profiles: []*llmclient.ProviderProfile{prof},
-		Catalog:  []llmclient.ModelSpec{{Provider: "openai", ID: "m-oai", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse)}},
+		Catalog:  []llmclient.ModelSpec{{Provider: "openai", ID: "m-oai", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse)}},
 		Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "m-oai", MaxTokens: 128, RequireToolUse: true}},
 	}
 	greetTool := agentloops.NewTypedTool("greet", "Greet a person", map[string]any{"type": "object"}, 0,
@@ -861,7 +861,7 @@ func TestLoopEndToEndCassetteReplay(t *testing.T) {
 	}
 
 	recorder := llmclient.NewRecordingProvider(recordStub)
-	recRouter, err := agentloops.NewRouterFromProviders(rcfg, map[string]llmclient.LlmProvider{"oai": recorder}, nil, "rec")
+	recRouter, err := agentloops.NewRouterFromProviders(rcfg, map[string]llmclient.Provider{"oai": recorder}, nil, "rec")
 	if err != nil {
 		t.Fatalf("record router: %v", err)
 	}
@@ -883,7 +883,7 @@ func TestLoopEndToEndCassetteReplay(t *testing.T) {
 	}
 
 	replay := llmclient.NewReplayProvider(llmclient.ProviderKindOpenAI, roundTripped)
-	repRouter, err := agentloops.NewRouterFromProviders(rcfg, map[string]llmclient.LlmProvider{"oai": replay}, nil, "rep")
+	repRouter, err := agentloops.NewRouterFromProviders(rcfg, map[string]llmclient.Provider{"oai": replay}, nil, "rep")
 	if err != nil {
 		t.Fatalf("replay router: %v", err)
 	}
@@ -900,8 +900,8 @@ func TestLoopTurn0CrossVendorFallbackPinsSubsequentTurnsAndFinalize(t *testing.T
 	pOAI := mustProfile(t, llmclient.ProviderProfileParams{ID: "oai", Kind: llmclient.ProviderKindOpenAI, Serves: []string{"m-oai"}})
 	pAnt := mustProfile(t, llmclient.ProviderProfileParams{ID: "ant", Kind: llmclient.ProviderKindAnthropic, Serves: []string{"m-ant"}})
 	catalog := []llmclient.ModelSpec{
-		{Provider: "openai", ID: "m-oai", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)},
-		{Provider: "anthropic", ID: "m-ant", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse)},
+		{Provider: "openai", ID: "m-oai", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)},
+		{Provider: "anthropic", ID: "m-ant", ContextWindow: 32000, MaxOutput: 4096, Capabilities: llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse)},
 	}
 	cfg := agentloops.RouterConfig{
 		Profiles: []*llmclient.ProviderProfile{pOAI, pAnt},
@@ -912,33 +912,33 @@ func TestLoopTurn0CrossVendorFallbackPinsSubsequentTurnsAndFinalize(t *testing.T
 	}
 
 	oaiProv := newStubProvider("oai", llmclient.ProviderKindOpenAI,
-		llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)
+		llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)
 	oaiProv.handler = func(_ context.Context, _ llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
 		return nil, llmclient.NewRateLimitedError(nil)
 	}
 	antProv := newStubProvider("ant", llmclient.ProviderKindAnthropic,
-		llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse) // no structured_outputs
+		llmclient.CapabilityToolUse) // no structured_outputs
 	antProv.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
 		switch callIdx {
 		case 0:
 			return &llmclient.LlmResponse{
 				Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "t1", Name: "lookup", Input: map[string]any{"k": "ada"}}},
 				FinishReason: llmclient.FinishReasonToolUse{},
-				Usage:        llmclient.TokenUsage{InputTokens: 15, OutputTokens: 8},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(15), OutputTokens: u64Ptr(8)},
 				ModelID:      req.Model,
 			}, nil
 		case 1:
 			return &llmclient.LlmResponse{
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "ready to finalize"}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 30, OutputTokens: 6},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(30), OutputTokens: u64Ptr(6)},
 				ModelID:      req.Model,
 			}, nil
 		case 2:
 			return &llmclient.LlmResponse{
 				Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "fin-1", Name: "emit_report", Input: map[string]any{"content": "Pinned fallback artifact"}}},
 				FinishReason: llmclient.FinishReasonToolUse{},
-				Usage:        llmclient.TokenUsage{InputTokens: 45, OutputTokens: 10},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(45), OutputTokens: u64Ptr(10)},
 				ModelID:      req.Model,
 			}, nil
 		default:
@@ -947,7 +947,7 @@ func TestLoopTurn0CrossVendorFallbackPinsSubsequentTurnsAndFinalize(t *testing.T
 		}
 	}
 
-	r, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.LlmProvider{"oai": oaiProv, "ant": antProv}, nil, "r-fb")
+	r, err := agentloops.NewRouterFromProviders(cfg, map[string]llmclient.Provider{"oai": oaiProv, "ant": antProv}, nil, "r-fb")
 	if err != nil {
 		t.Fatalf("NewRouterFromProviders: %v", err)
 	}
@@ -1362,8 +1362,8 @@ func TestLoopStreamingParityWithUnaryToolUseAndFinalize(t *testing.T) {
 			Profiles: []*llmclient.ProviderProfile{prof},
 			Catalog: []llmclient.ModelSpec{{
 				Provider: "openai", ID: "ada-1", ContextWindow: 32000, MaxOutput: 4096,
-				Capabilities: llmclient.NewCapabilitySet(
-					llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse,
+				Capabilities: llmclient.NewChatCapabilitySet(
+					llmclient.CapabilityToolUse,
 					llmclient.CapabilityStructuredOutputs, llmclient.CapabilityStreaming,
 				),
 			}},
@@ -1456,7 +1456,7 @@ func TestLoopStreamingMidStreamCancelKillSwitchAndSlowConsumer(t *testing.T) {
 			ProfileOptions: map[string]agentloops.ProfileClientConfig{"local": po},
 			Catalog: []llmclient.ModelSpec{{
 				Provider: "openai", ID: "ada-1", ContextWindow: 32000, MaxOutput: 4096,
-				Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityStreaming),
+				Capabilities: llmclient.NewChatCapabilitySet(llmclient.CapabilityStreaming),
 			}},
 			Roles: map[string]agentloops.RoleConfig{"worker": {Target: "ada-1", MaxTokens: 128, Stream: true}},
 		}, nil, nil, "run-stream")
@@ -1579,7 +1579,7 @@ func TestLoopStreamingMidStreamCancelKillSwitchAndSlowConsumer(t *testing.T) {
 
 	t.Run("TurnTarget.Stream fails closed pre-dispatch when provider lacks CapabilityStreaming", func(t *testing.T) {
 		// SingleProvider lacking CapabilityStreaming.
-		sp := newStubProvider("oai", llmclient.ProviderKindOpenAI, llmclient.CapabilityBasicCompletion)
+		sp := newStubProvider("oai", llmclient.ProviderKindOpenAI)
 		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
 			SingleProvider: sp,
 			TurnSelector: agentloops.TurnSelectorFunc(func(_ context.Context, _ agentloops.TurnContext) (agentloops.TurnTarget, error) {
@@ -1596,16 +1596,16 @@ func TestLoopStreamingMidStreamCancelKillSwitchAndSlowConsumer(t *testing.T) {
 
 		// Router direct model/alias target lacking CapabilityStreaming.
 		p1 := mustProfile(t, llmclient.ProviderProfileParams{ID: "p1", Kind: llmclient.ProviderKindOpenAI, Serves: []string{"m1"}})
-		rp := newStubProvider("p1", llmclient.ProviderKindOpenAI, llmclient.CapabilityBasicCompletion)
+		rp := newStubProvider("p1", llmclient.ProviderKindOpenAI)
 		r, err := agentloops.NewRouterFromProviders(agentloops.RouterConfig{
 			Profiles: []*llmclient.ProviderProfile{p1},
 			Catalog: []llmclient.ModelSpec{{
 				Provider: "openai", ID: "m1", Aliases: []string{"direct-fast"},
 				ContextWindow: 32000, MaxOutput: 4096,
-				Capabilities: llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion),
+				Capabilities: llmclient.NewChatCapabilitySet(),
 			}},
 			Roles: map[string]agentloops.RoleConfig{"worker": {Target: "m1"}},
-		}, map[string]llmclient.LlmProvider{"p1": rp}, nil, "r-direct")
+		}, map[string]llmclient.Provider{"p1": rp}, nil, "r-direct")
 		if err != nil {
 			t.Fatalf("NewRouterFromProviders: %v", err)
 		}
@@ -1665,7 +1665,7 @@ func TestLoopProviderToolsPausedTurnAndOpacity(t *testing.T) {
 	t.Run("FinishReasonPaused continues turn with provider_tools and tracks web_search_requests", func(t *testing.T) {
 		searches := uint64(2)
 		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic,
-			llmclient.CapabilityBasicCompletion, llmclient.CapabilityWebSearch)
+			llmclient.CapabilityWebSearch)
 		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
 			if len(req.ProviderTools) != 1 || req.ProviderTools[0].ProviderToolKind() != "web_search" {
 				t.Errorf("call %d missing provider_tools: %+v", callIdx, req.ProviderTools)
@@ -1676,7 +1676,7 @@ func TestLoopProviderToolsPausedTurnAndOpacity(t *testing.T) {
 						llmclient.ProviderToolBlock{Provider: llmclient.ProviderKindAnthropic, Data: map[string]any{"type": "server_tool_use", "id": "srv_1"}},
 					},
 					FinishReason: llmclient.FinishReasonPaused{},
-					Usage:        llmclient.TokenUsage{InputTokens: 20, OutputTokens: 10, WebSearchRequests: &searches},
+					Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(20), OutputTokens: u64Ptr(10), WebSearchRequests: &searches},
 					ModelID:      req.Model,
 				}, nil
 			}
@@ -1688,7 +1688,7 @@ func TestLoopProviderToolsPausedTurnAndOpacity(t *testing.T) {
 			return &llmclient.LlmResponse{
 				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "Final searched answer."}},
 				FinishReason: llmclient.FinishReasonEndTurn{},
-				Usage:        llmclient.TokenUsage{InputTokens: 30, OutputTokens: 15},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(30), OutputTokens: u64Ptr(15)},
 				ModelID:      req.Model,
 			}, nil
 		}
@@ -1712,12 +1712,12 @@ func TestLoopProviderToolsPausedTurnAndOpacity(t *testing.T) {
 	})
 
 	t.Run("FinishReasonPaused respects MaxTurns budget", func(t *testing.T) {
-		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion)
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic)
 		prov.handler = func(_ context.Context, req llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
 			return &llmclient.LlmResponse{
 				Content:      []llmclient.ContentBlock{llmclient.ProviderToolBlock{Provider: llmclient.ProviderKindAnthropic, Data: map[string]any{"type": "server_tool_use"}}},
 				FinishReason: llmclient.FinishReasonPaused{},
-				Usage:        llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5)},
 				ModelID:      req.Model,
 			}, nil
 		}
@@ -1803,7 +1803,7 @@ func TestLoopProviderToolsPausedTurnAndOpacity(t *testing.T) {
 				return agentloops.ToolOutput{Content: "ok"}, nil
 			},
 		}
-		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse, llmclient.CapabilityWebFetch)
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityToolUse, llmclient.CapabilityWebFetch)
 		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
 			SingleProvider: prov,
 			TurnSelector:   agentloops.StaticTurn("claude-sonnet-4-6", 64),
@@ -1831,7 +1831,7 @@ func TestLoopProviderToolsPausedTurnAndOpacity(t *testing.T) {
 	})
 
 	t.Run("FinishReasonPaused preserves phase and skips compaction before continuation", func(t *testing.T) {
-		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion, llmclient.CapabilityStructuredOutputs)
+		prov := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityStructuredOutputs)
 		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
 			switch callIdx {
 			case 0:
@@ -1872,7 +1872,7 @@ func TestLoopProviderToolsPausedTurnAndOpacity(t *testing.T) {
 
 		// Also verify compactor is skipped right after FinishReasonPaused on a non-finalize turn.
 		var compacted atomic.Int32
-		prov2 := newStubProvider("ant", llmclient.ProviderKindAnthropic, llmclient.CapabilityBasicCompletion)
+		prov2 := newStubProvider("ant", llmclient.ProviderKindAnthropic)
 		prov2.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
 			if callIdx == 0 {
 				return &llmclient.LlmResponse{
@@ -1904,7 +1904,7 @@ func TestLoopProviderToolsPausedTurnAndOpacity(t *testing.T) {
 func TestLoopV020ProviderOptionsToolMediaAndOpacity(t *testing.T) {
 	t.Run("forwards TurnTarget.ProviderOptions and ToolOutput.Media/Data", func(t *testing.T) {
 		prov := newStubProvider("oai", llmclient.ProviderKindOpenAI,
-			llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse)
+			llmclient.CapabilityToolUse)
 		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
 			if req.ProviderOptions["service_tier"] != "flex" {
 				t.Errorf("call %d missing provider_options: %+v", callIdx, req.ProviderOptions)
@@ -2105,7 +2105,7 @@ func TestLoopWebSearchAndMediaBudgetCaps(t *testing.T) {
 			return &llmclient.LlmResponse{
 				Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "t1", Name: "noop", Input: map[string]any{}}},
 				FinishReason: llmclient.FinishReasonToolUse{},
-				Usage:        llmclient.TokenUsage{InputTokens: 10, OutputTokens: 5, WebSearchRequests: &ws},
+				Usage:        &llmclient.TokenUsage{InputTokens: u64Ptr(10), OutputTokens: u64Ptr(5), WebSearchRequests: &ws},
 				ModelID:      req.Model,
 			}, nil
 		}
@@ -2592,6 +2592,129 @@ func TestLoopMultimodalPromptAndCaps(t *testing.T) {
 		})
 		if res.StopReason != agentloops.StopError || len(prov.recordedCalls()) != 0 {
 			t.Fatalf("expected StopError before turn 0, got stop=%s calls=%d err=%v", res.StopReason, len(prov.recordedCalls()), res.Err)
+		}
+	})
+}
+
+type noChatProvider struct {
+	llmclient.NoCalls
+}
+
+func (p *noChatProvider) Close() error                         { return nil }
+func (p *noChatProvider) Name() string                         { return "system-one" }
+func (p *noChatProvider) Kind() llmclient.ProviderKind         { return llmclient.ProviderKindSystemOne }
+func (p *noChatProvider) AuthMode() llmclient.ProviderAuthMode { return llmclient.AuthModeAPIKey }
+func (p *noChatProvider) ListModels(context.Context) ([]llmclient.ModelInfo, error) {
+	return nil, nil
+}
+
+func TestLoopV040Contracts(t *testing.T) {
+	t.Run("FinishReasonMalformedOutput fails closed and executes no tool calls", func(t *testing.T) {
+		var toolRan bool
+		tool := agentloops.NewTypedTool("ping", "ping", map[string]any{"type": "object"}, 0,
+			func(context.Context, struct{}) (string, error) {
+				toolRan = true
+				return "pong", nil
+			})
+		prov := newStubProvider("gem", llmclient.ProviderKindGemini)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+			return &llmclient.LlmResponse{
+				Content: []llmclient.ContentBlock{
+					llmclient.ToolUseBlock{ID: "call-1", Name: "ping", Input: map[string]any{}},
+				},
+				FinishReason: llmclient.FinishReasonMalformedOutput{},
+				ModelID:      req.Model,
+			}, nil
+		}
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov,
+			TurnSelector:   agentloops.StaticTurn("gemini-2.5-pro", 64),
+			Tools:          []agentloops.Tool{tool},
+			Budget:         agentloops.Budget{MaxTurns: 3},
+		}, agentloops.RunRequest{RunID: "run-malformed", Prompt: agentloops.Prompt{Task: "ping"}})
+		if res.StopReason != agentloops.StopError || res.Err == nil || !strings.Contains(res.Err.Error(), "malformed") {
+			t.Fatalf("expected StopError on malformed output, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+		if toolRan {
+			t.Fatal("tool must never execute when provider returns FinishReasonMalformedOutput")
+		}
+	})
+
+	t.Run("non-chat provider fails closed in Router and SingleProvider", func(t *testing.T) {
+		pSys := mustProfile(t, llmclient.ProviderProfileParams{ID: "s1", Kind: llmclient.ProviderKindSystemOne})
+		_, err := agentloops.NewRouterFromProviders(agentloops.RouterConfig{
+			Profiles: []*llmclient.ProviderProfile{pSys},
+			Catalog: []llmclient.ModelSpec{{
+				Provider:      "system_one",
+				ID:            "decider-1",
+				ContextWindow: 8192,
+				MaxOutput:     1024,
+				Capabilities:  llmclient.NewChatCapabilitySet(),
+			}},
+			Roles: map[string]agentloops.RoleConfig{"worker": {Target: "decider-1", MaxTokens: 64}},
+		}, map[string]llmclient.Provider{"s1": &noChatProvider{}}, nil, "")
+		if err == nil || !strings.Contains(err.Error(), "does not support chat") {
+			t.Fatalf("expected Router startup refusal for non-chat provider, got err=%v", err)
+		}
+
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: &noChatProvider{},
+			TurnSelector:   agentloops.StaticTurn("decider-1", 64),
+			Budget:         agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "run-no-chat", Prompt: agentloops.Prompt{Task: "hi"}})
+		if res.StopReason != agentloops.StopError || res.Err == nil || !strings.Contains(res.Err.Error(), "does not support chat") {
+			t.Fatalf("expected SingleProvider refusal for non-chat provider, got stop=%s err=%v", res.StopReason, res.Err)
+		}
+	})
+
+	t.Run("nil and partial TokenUsage counts do not panic and record turns cleanly", func(t *testing.T) {
+		prov := newStubProvider("oai", llmclient.ProviderKindOpenAI)
+		prov.handler = func(_ context.Context, req llmclient.LlmRequest, callIdx int) (*llmclient.LlmResponse, error) {
+			if callIdx == 0 {
+				return &llmclient.LlmResponse{
+					Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "ok"}},
+					FinishReason: llmclient.FinishReasonEndTurn{},
+					Usage:        nil,
+					ModelID:      req.Model,
+				}, nil
+			}
+			return &llmclient.LlmResponse{
+				Content:      []llmclient.ContentBlock{llmclient.TextBlock{Text: "ok"}},
+				FinishReason: llmclient.FinishReasonEndTurn{},
+				Usage:        &llmclient.TokenUsage{OutputTokens: u64Ptr(7)},
+				ModelID:      req.Model,
+			}, nil
+		}
+		res := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: prov,
+			TurnSelector:   agentloops.StaticTurn("gpt-5", 64),
+			Budget:         agentloops.Budget{MaxTurns: 2},
+		}, agentloops.RunRequest{RunID: "run-nil-usage", Prompt: agentloops.Prompt{Task: "hi"}})
+		if res.StopReason != agentloops.StopCompleted || res.Usage.Turns != 1 || res.Usage.TotalTokens() != 0 {
+			t.Fatalf("unexpected nil-usage result: stop=%s usage=%+v err=%v", res.StopReason, res.Usage, res.Err)
+		}
+
+		// When a provider omits Usage across multiple turns, byte estimation remains
+		// active so MaxTotalTokens still enforces a ceiling instead of running unbounded.
+		noopTool := agentloops.NewTypedTool("echo", "echo", map[string]any{"type": "object"}, 0,
+			func(context.Context, struct{}) (string, error) { return strings.Repeat("x", 400), nil })
+		nilUsageProv := newStubProvider("compat", llmclient.ProviderKindOpenAI)
+		nilUsageProv.handler = func(_ context.Context, req llmclient.LlmRequest, idx int) (*llmclient.LlmResponse, error) {
+			return &llmclient.LlmResponse{
+				Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "call-" + strings.Repeat("a", idx+1), Name: "echo", Input: map[string]any{}}},
+				FinishReason: llmclient.FinishReasonToolUse{},
+				Usage:        nil,
+				ModelID:      req.Model,
+			}, nil
+		}
+		resCap := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: nilUsageProv,
+			TurnSelector:   agentloops.StaticTurn("gpt-5", 64),
+			Tools:          []agentloops.Tool{noopTool},
+			Budget:         agentloops.Budget{MaxTurns: 10, MaxTotalTokens: 120},
+		}, agentloops.RunRequest{RunID: "run-nil-usage-cap", Prompt: agentloops.Prompt{Task: "loop"}})
+		if resCap.StopReason != agentloops.StopMaxTokens {
+			t.Fatalf("expected StopMaxTokens via byte estimate when Usage is nil, got stop=%s turns=%d err=%v", resCap.StopReason, resCap.Usage.Turns, resCap.Err)
 		}
 	})
 }

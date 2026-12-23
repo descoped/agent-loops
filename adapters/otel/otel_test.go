@@ -80,7 +80,7 @@ func TestInstrumentationSpanHierarchyMetricsAndPrivacy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProviderProfile: %v", err)
 	}
-	caps := llmclient.NewCapabilitySet(llmclient.CapabilityBasicCompletion, llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)
+	caps := llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs)
 	router, err := agentloops.NewRouter(agentloops.RouterConfig{
 		Profiles: []*llmclient.ProviderProfile{prof},
 		Catalog: []llmclient.ModelSpec{
