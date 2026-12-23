@@ -2693,5 +2693,28 @@ func TestLoopV040Contracts(t *testing.T) {
 		if res.StopReason != agentloops.StopCompleted || res.Usage.Turns != 1 || res.Usage.TotalTokens() != 0 {
 			t.Fatalf("unexpected nil-usage result: stop=%s usage=%+v err=%v", res.StopReason, res.Usage, res.Err)
 		}
+
+		// When a provider omits Usage across multiple turns, byte estimation remains
+		// active so MaxTotalTokens still enforces a ceiling instead of running unbounded.
+		noopTool := agentloops.NewTypedTool("echo", "echo", map[string]any{"type": "object"}, 0,
+			func(context.Context, struct{}) (string, error) { return strings.Repeat("x", 400), nil })
+		nilUsageProv := newStubProvider("compat", llmclient.ProviderKindOpenAI)
+		nilUsageProv.handler = func(_ context.Context, req llmclient.LlmRequest, idx int) (*llmclient.LlmResponse, error) {
+			return &llmclient.LlmResponse{
+				Content:      []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "call-" + strings.Repeat("a", idx+1), Name: "echo", Input: map[string]any{}}},
+				FinishReason: llmclient.FinishReasonToolUse{},
+				Usage:        nil,
+				ModelID:      req.Model,
+			}, nil
+		}
+		resCap := agentloops.RunLoop(context.Background(), agentloops.LoopConfig{
+			SingleProvider: nilUsageProv,
+			TurnSelector:   agentloops.StaticTurn("gpt-5", 64),
+			Tools:          []agentloops.Tool{noopTool},
+			Budget:         agentloops.Budget{MaxTurns: 10, MaxTotalTokens: 120},
+		}, agentloops.RunRequest{RunID: "run-nil-usage-cap", Prompt: agentloops.Prompt{Task: "loop"}})
+		if resCap.StopReason != agentloops.StopMaxTokens {
+			t.Fatalf("expected StopMaxTokens via byte estimate when Usage is nil, got stop=%s turns=%d err=%v", resCap.StopReason, resCap.Usage.Turns, resCap.Err)
+		}
 	})
 }

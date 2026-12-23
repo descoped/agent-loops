@@ -247,7 +247,9 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			ctxWindow = cmp.Or(used.Spec.ContextWindow, ctxWindow)
 			prevConvTokens = tracker.RecordTurn(resp.Usage)
 			convMsgs = append(convMsgs, resp.ToAssistantMessage())
-			sysAccounted, accountedMsgs = true, len(convMsgs)
+			if resp.Usage != nil && resp.Usage.InputTokens != nil && resp.Usage.OutputTokens != nil {
+				sysAccounted, accountedMsgs = true, len(convMsgs)
+			}
 			lastFinish, lastModel = resp.FinishReason, cmp.Or(strings.TrimSpace(resp.ModelID), used.CanonicalModel)
 			_, isPaused := resp.FinishReason.(llmclient.FinishReasonPaused)
 			turnEndAttrs = map[string]any{"finish_reason": resp.FinishReason.FinishReasonKind(), "paused": isPaused}

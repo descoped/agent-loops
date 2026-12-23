@@ -10,7 +10,7 @@
 //
 // For offline execution without credentials, this example uses an in-memory
 // StateStore (which provides per-warm-container idempotency only, not
-// cross-container deduplication) and a deterministic local LlmProvider stub so
+// cross-container deduplication) and a deterministic local Provider stub so
 // arbitrary Lambda event payloads can be tested without cassette digest
 // coupling. In production on AWS, swap the memory store/sink/killswitch for
 // adapters/s3 (NewStateStore, NewTraceSink, NewKillSwitch) and wire
