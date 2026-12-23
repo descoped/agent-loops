@@ -1228,3 +1228,79 @@ func TestRouterQuotaSkipsSameProfileAndEnrichesFallbackTrace(t *testing.T) {
 		t.Fatalf("unexpected fallback trace event: %+v", fb)
 	}
 }
+
+func TestRouterTraceContextAndPrivateCAWiring(t *testing.T) {
+	const wantTP = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	const wantTS = "vendor=agent-loops"
+
+	var gotTP, gotTS string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotTP = r.Header.Get("Traceparent")
+		gotTS = r.Header.Get("Tracestate")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"1","model":"m1","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`))
+	}))
+	defer srv.Close()
+
+	prof := mustProfile(t, llmclient.ProviderProfileParams{
+		ID:      "local",
+		Kind:    llmclient.ProviderKindOpenAICompatible,
+		BaseURL: strPtr(srv.URL),
+		Serves:  []string{"m1"},
+	})
+	catalog := []llmclient.ModelSpec{{
+		Provider:      "openai",
+		ID:            "m1",
+		ContextWindow: 16000,
+		MaxOutput:     1024,
+		Capabilities:  llmclient.NewChatCapabilitySet(),
+	}}
+
+	// Invalid TrustAnchorsPEM is forwarded to llmclient.CreateProvider and fails closed.
+	badPEM := "not-a-valid-pem"
+	if _, err := agentloops.NewRouter(agentloops.RouterConfig{
+		Profiles: []*llmclient.ProviderProfile{prof},
+		ProfileOptions: map[string]agentloops.ProfileClientConfig{
+			"local": {TrustAnchorsPEM: &badPEM},
+		},
+		Catalog: catalog,
+		Roles:   map[string]agentloops.RoleConfig{"worker": {Target: "m1", MaxTokens: 32}},
+	}, nil, nil, ""); err == nil {
+		t.Fatal("expected NewRouter to fail closed on invalid TrustAnchorsPEM")
+	}
+
+	// NewRouterFromProviders refuses non-nil TraceContext fail-closed.
+	if _, err := agentloops.NewRouterFromProviders(agentloops.RouterConfig{
+		Profiles: []*llmclient.ProviderProfile{prof},
+		Catalog:  catalog,
+		Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "m1", MaxTokens: 32}},
+		TraceContext: func(context.Context) *llmclient.TraceContext {
+			return &llmclient.TraceContext{Traceparent: wantTP}
+		},
+	}, map[string]llmclient.Provider{"local": newStubProvider("local", llmclient.ProviderKindOpenAICompatible)}, nil, ""); err == nil {
+		t.Fatal("expected NewRouterFromProviders to refuse non-nil TraceContext")
+	}
+
+	// RouterConfig.TraceContext forwards W3C traceparent + tracestate onto outgoing HTTP attempts.
+	r, err := agentloops.NewRouter(agentloops.RouterConfig{
+		Profiles: []*llmclient.ProviderProfile{prof},
+		Catalog:  catalog,
+		Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "m1", MaxTokens: 32}},
+		TraceContext: func(context.Context) *llmclient.TraceContext {
+			return &llmclient.TraceContext{Traceparent: wantTP, Tracestate: wantTS}
+		},
+	}, nil, nil, "")
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+
+	if _, _, err := r.DispatchRole(context.Background(), "worker", llmclient.LlmRequest{
+		Messages: []llmclient.Message{llmclient.UserMessage("ping")}, MaxTokens: 16,
+	}, 0); err != nil {
+		t.Fatalf("DispatchRole: %v", err)
+	}
+	if gotTP != wantTP || gotTS != wantTS {
+		t.Fatalf("wire trace headers = (%q, %q), want (%q, %q)", gotTP, gotTS, wantTP, wantTS)
+	}
+}

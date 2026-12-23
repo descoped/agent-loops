@@ -44,13 +44,7 @@ func NewRouter(cfg RouterConfig, creds map[string]*llmclient.ProviderCredential,
 	if err := validateRouterConfig(cfg); err != nil {
 		return nil, err
 	}
-	r := &Router{
-		cfg:       cfg,
-		providers: make(map[string]llmclient.Provider, len(cfg.Profiles)),
-		sink:      sink,
-		runID:     runID,
-		obs:       &routerObserver{sink: sink, runID: runID, ext: cfg.Observer},
-	}
+	r := &Router{cfg: cfg, providers: make(map[string]llmclient.Provider, len(cfg.Profiles)), sink: sink, runID: runID, obs: &routerObserver{sink: sink, runID: runID, ext: cfg.Observer}}
 	ok := false
 	defer func() {
 		if !ok {
@@ -65,6 +59,7 @@ func NewRouter(cfg RouterConfig, creds map[string]*llmclient.ProviderCredential,
 		opts, po := llmclient.DefaultClientOptions(), cfg.ProfileOptions[p.ID()]
 		opts.UnaryDeadline, opts.AwaitingResponse, opts.StreamIdle = cmp.Or(po.UnaryDeadline.Std(), opts.UnaryDeadline), cmp.Or(po.AwaitingResponse.Std(), opts.AwaitingResponse), cmp.Or(po.StreamIdle.Std(), opts.StreamIdle)
 		opts.RetryPolicy, opts.Limiter, opts.Observer = cmp.Or(po.RetryPolicy, opts.RetryPolicy), po.Limiter, r.obs
+		opts.TrustAnchorsPEM, opts.ClientIdentity, opts.TraceContext = po.TrustAnchorsPEM, po.ClientIdentity, cfg.TraceContext
 		prov, err := llmclient.CreateProvider(p, cred, opts)
 		if err != nil {
 			return nil, fmt.Errorf("create provider %q: %w", p.ID(), err)
@@ -89,8 +84,8 @@ func NewRouterFromProviders(cfg RouterConfig, providers map[string]llmclient.Pro
 	if err := validateRouterConfig(cfg); err != nil {
 		return nil, err
 	}
-	if cfg.Observer != nil {
-		return nil, errors.New("NewRouterFromProviders cannot attach RouterConfig.Observer; attach observers when constructing providers")
+	if cfg.Observer != nil || cfg.TraceContext != nil {
+		return nil, errors.New("NewRouterFromProviders cannot attach Observer or TraceContext; configure them when constructing providers")
 	}
 	r := &Router{cfg: cfg, providers: make(map[string]llmclient.Provider, len(cfg.Profiles)), sink: sink, runID: runID}
 	for _, p := range cfg.Profiles {

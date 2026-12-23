@@ -21,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -136,6 +137,28 @@ func New(opts Options) (*Instrumentation, error) {
 
 // Observer returns the llm-client/otel/go LlmObserver to attach to agentloops.RouterConfig.Observer.
 func (i *Instrumentation) Observer() llmclient.LlmObserver { return i.llmObs }
+
+// TraceContext returns a callback for agentloops.RouterConfig.TraceContext that
+// injects the active OpenTelemetry span context into W3C traceparent and
+// tracestate headers on each outgoing LLM HTTP attempt.
+func (i *Instrumentation) TraceContext() func(context.Context) *llmclient.TraceContext {
+	prop := propagation.TraceContext{}
+	return func(ctx context.Context) *llmclient.TraceContext {
+		if ctx == nil {
+			return nil
+		}
+		carrier := propagation.MapCarrier{}
+		prop.Inject(ctx, carrier)
+		tp := carrier.Get("traceparent")
+		if tp == "" {
+			return nil
+		}
+		return &llmclient.TraceContext{
+			Traceparent: tp,
+			Tracestate:  carrier.Get("tracestate"),
+		}
+	}
+}
 
 // SpanStarter returns i as an agentloops.SpanStarter to attach to agentloops.LoopConfig.SpanStarter.
 func (i *Instrumentation) SpanStarter() agentloops.SpanStarter { return i }

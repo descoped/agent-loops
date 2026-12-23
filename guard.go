@@ -45,10 +45,8 @@ func (t *BudgetTracker) RecordTurn(u *llmclient.TokenUsage) uint64 {
 		return 0
 	}
 	in, out := u64(u.InputTokens), u64(u.OutputTokens)
-	t.usage.InputTokens += in
-	t.usage.CachedInputTokens += u64(u.CachedTokens)
-	t.usage.OutputTokens += out
-	t.usage.WebSearchRequests += u64(u.WebSearchRequests)
+	t.usage.InputTokens, t.usage.OutputTokens = t.usage.InputTokens+in, t.usage.OutputTokens+out
+	t.usage.CachedInputTokens, t.usage.WebSearchRequests = t.usage.CachedInputTokens+u64(u.CachedTokens), t.usage.WebSearchRequests+u64(u.WebSearchRequests)
 	return in + out
 }
 
