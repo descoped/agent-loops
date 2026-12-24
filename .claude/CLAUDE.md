@@ -16,17 +16,22 @@ Domain workflows (what a loop is for) live in the host programs that import it, 
 ## Repository layout
 
 ```text
-*.go                    # package agentloops: types, ports, prompts, config, guards, claims, checkpoints,
+*.go                    # package agentloops: types, ports, prompts, config, guards, typed tools,
                         #   Router, RunLoop, RunVerified (Maker ≠ Checker)
+lifecycle/              # host side: ClaimRun, ApprovalCheckpoint, HashArtifact, CheckResume
+schedule/               # JSON TurnSchedule (a TurnSelector) and LoopData
+health/                 # opt-in ReconcileRouter: catalog against the provider's live model list
 store/                  # memory stores, filesystem CAS StateStore, JSONL FactStore and TraceSink, FileKillSwitch
-verify/                 # Chain (mechanical first), FactVerifier, read-only LLM Checker
-tools/workspace/        # os.Root read-only and read-write tools, allowlisted run_command
+verify/                 # Chain (mechanical first), FactVerifier, CitationPolicyVerifier, DecisionVerifier, LLM Checker
+tools/workspace/        # os.Root read-only and read-write tools, opt-in read_media, allowlisted run_command
 tools/git/              # worktree lifecycle for the host, read-only git_status/git_diff/git_log tools
-tools/http/             # SSRF-guarded, DNS-pinned, redirect-free http tool
+tools/http/             # http_fetch: SSRF-guarded, DNS-pinned, no redirects by default, host-injected headers
 plugin/, plugin/mcp/    # versioned plugin wire protocol and stdio host; stdio MCP client
-adapters/sqlite/        # separate go.mod: modernc.org/sqlite stores (pure Go)
-adapters/wasm/          # separate go.mod: wazero WASI Preview 1 plugin runtime (pure Go)
-examples/               # fact_checked_digest, local_code_maintenance: offline from checked-in cassettes
+runtime/awslambda/      # stdlib-only Lambda custom runtime; WithSignalInterrupt for SIGTERM
+adapters/<name>/        # one go.mod each, pure Go: gcpauth (Vertex token rotation), gcs and s3 (cloud stores),
+                        #   otel (spans and metrics), sqlite (stores), wasm (wazero plugin runtime)
+deploy/aws/, deploy/gcp/ # Dockerfiles, IAM policies and runbooks, placeholders only
+examples/               # fact_checked_digest, local_code_maintenance (cassettes), aws_worker (offline stub)
 ```
 
 Subpackages import the root package, never the reverse. `adapters/*/go.mod` point at the root with
@@ -40,25 +45,30 @@ Subpackages import the root package, never the reverse. `adapters/*/go.mod` poin
 - **One dependency in the root module:** the root `go.mod` requires only `github.com/descoped/llm-client/go`; everything
   else is the standard library (`just deps-check`). A connector that needs a third-party module goes in its own
   `adapters/<name>/go.mod`, pure Go (`CGO_ENABLED=0` tests pass). No cloud or SaaS SDKs, servers or databases in the root.
-- **Small core:** root non-test Go stays at or under 2,000 non-blank, non-comment lines (`just loc`). It is close to the
-  ceiling: make code smaller or move it to a subpackage; raising the ceiling is the owner's decision.
+- **Small core:** root non-test Go stays at or under 2,200 non-blank, non-comment lines (`just loc`; CI repeats the
+  number). It is a few lines from the ceiling: make code smaller or put it in a subpackage; raising the ceiling is the
+  owner's decision.
 - **Fail closed:** strict config decoding (unknown keys refused); Router startup validation (`RefuseAmbiguousRoutes`,
   explicit route resolution for every role and fallback, reasoning and max-output checks, distinct checker on by
-  default); failover only on `rate_limited`, `transient`, `upstream_timeout` and `http`, across kinds only on turn 0;
-  hard turn, token and wall-clock budgets; a kill switch that cannot be reached counts as killed. Every switch over a
-  closed llm-client or agent-loops type is exhaustive (`exhaustive` linter, no `default` standing in for cases).
+  default); failover only on `rate_limited`, `transient`, `upstream_timeout` and `http`, across kinds only on turn 0,
+  and never to the same profile after a `quota` error; hard turn, token, wall-clock, web-search and media budgets, with
+  the checker's reserve kept from the maker; oversized media is refused, never truncated; a kill switch that cannot be
+  reached counts as killed. Every switch over a closed llm-client or agent-loops type is exhaustive (`exhaustive`
+  linter, no `default` standing in for cases).
 - **Append-only conversations of one provider kind:** `system` and `tools` are fixed for a conversation; messages are
   only appended (the finalize turn appends one fixed user message and keeps the tools); compaction starts a new
-  conversation without thinking blocks. The provider kind changes only between conversations: Maker → Checker and
-  Maker → fresh revision.
+  conversation without thinking blocks. The provider kind changes only between conversations: Maker → Checker and Maker
+  → fresh revision.
 - **Maker ≠ Checker:** the checker resolves to a different model than every authoring role and fallback; checker tools
   must be read-only (`Access.IsReadOnly`); a mechanical verifier's failure is never overridden by an LLM checker.
 - **Trust boundaries:** only `Trusted` text (host string or pinned `fs.FS`) reaches the system message; everything else
-  is `Untrusted`, framed with its sha256 in user turns. Tool `Access` is assigned by the host, never self-declared by a
-  plugin or MCP server (MCP defaults to all flags). Tools combining untrusted input, write/exec and egress are refused
-  unless `AcceptUntrustedExec` is set.
+  is `Untrusted`, framed with its sha256 in user turns, and images and PDFs are always `Untrusted`. Tool `Access` is
+  assigned by the host, never self-declared by a plugin or MCP server (MCP defaults to all flags); `ProviderToolAccess`
+  does it for tools the provider runs. Tools combining untrusted input, write/exec and egress are refused unless
+  `AcceptUntrustedExec` is set.
 - **Secrets:** credentials go only through `llm-client` and never appear in traces, errors, logs or fixtures;
-  `run_command`, plugins and MCP servers start with a scrubbed environment.
+  `run_command`, plugins and MCP servers start with a scrubbed environment. OpenTelemetry attributes are allowlisted: no
+  prompts, tool arguments or outputs, and no run ids on metrics.
 - **Offline tests:** `go test` needs no network and no API keys. LLM calls in tests and examples replay checked-in
   cassettes; live calls happen only behind an explicit flag (`--live`).
 - **Pinned CI and owner-gated releases:** pin every GitHub Action by full commit SHA with a `# vX.Y.Z` comment. Changes
@@ -69,11 +79,15 @@ Subpackages import the root package, never the reverse. `adapters/*/go.mod` poin
 - **Done means:** `just check` passes, `CHANGELOG.md` has the change under `Unreleased`, and `README.md` says the same
   as the code.
 - **Cassettes:** digests cover the whole request, so they are recorded, never written by hand. After a change to what an
-  example sends, re-record from its scripted source and commit the result:
-  `RECORD_CASSETTES=1 go test -run TestFactCheckedDigestEndToEndOffline ./examples/fact_checked_digest` (and
-  `TestLocalCodeMaintenanceEndToEndOffline` for `local_code_maintenance`), then run the tests again without the variable.
+  example sends, re-record from its scripted source and commit the result: `RECORD_CASSETTES=1 go test -run
+  TestFactCheckedDigestEndToEndOffline ./examples/fact_checked_digest` (and `TestLocalCodeMaintenanceEndToEndOffline`
+  for `local_code_maintenance`), then run the tests again without the variable.
 - **Adapters are separate modules:** run their checks inside the directory with `GOWORK=off` (`just adapters-check` does
   all of them). A local `go.work` is ignored by git and must never be committed.
+- **`adapters/s3` and `adapters/gcs` are twins:** same ports, keys and failure rules. A fix in one goes into the other
+  in the same pull request, unless the vendor's API makes it different.
+- **Cloud integration tests** (`-tags=integration` in those two) need a real or emulated bucket and never run in CI;
+  `just adapters-check` only compiles them.
 - **Sharing the checkout:** another assistant may work in this checkout at the same time. Leave other sessions'
   uncommitted or untracked files and branches alone; work on your own branch, or in a worktree.
 
@@ -84,9 +98,10 @@ just check                # fmt-check, vet, golangci-lint, go test -race, adapte
 just test                 # go test -race -count=1 ./...
 go test -race -count=1 -run TestName ./verify   # run one test
 just adapters-check       # vet, lint, race tests and CGO_ENABLED=0 tests in every adapters/*/go.mod
-just loc                  # root non-test SLOC against the 2,000 ceiling
+just loc                  # root non-test SLOC against the ceiling
 just deps-check           # root module requires only llm-client
 just fmt                  # gofmt -w .
 go run ./examples/fact_checked_digest          # offline end-to-end Maker ≠ Checker run
 go run ./examples/local_code_maintenance       # offline; --live needs ANTHROPIC_API_KEY and OPENAI_API_KEY
+go run ./examples/aws_worker                   # offline one-shot; a Lambda runtime when AWS_LAMBDA_RUNTIME_API is set
 ```
