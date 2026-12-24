@@ -82,14 +82,16 @@ Later pushes do not start a new review. Pull requests that change only `docs/`, 
 review. The workflow also answers comments that mention `@claude`, from the owner, organisation members and
 collaborators only.
 
-[pages.yml](../../.github/workflows/pages.yml) builds the website from `docs/` and `site/`, checks its links and deploys
-it on pushes to `main`. On pull requests, it runs only when the site's packages change. To check a documentation change,
-run in `site/`:
+[pages.yml](../../.github/workflows/pages.yml) builds the website from `docs/` and `site/`, checks its links and its
+layout, and deploys it on pushes to `main`. On pull requests, it runs only when the site's packages change. To check a
+documentation change, run in `site/`:
 
 ```bash
 pnpm install
 pnpm build
 pnpm check-links
+pnpm exec playwright-core install --only-shell chromium webkit   # once
+pnpm check:screens
 ```
 
 [release.yml](../../.github/workflows/release.yml) starts on a tag `v<version>` on `main`, which only the owner creates.
