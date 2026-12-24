@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Documentation in `docs/` and the website <https://al.descoped.io>.
 - `examples/morning_brief`, a small first example that picks five Hacker News stories for a reader: one model, a mechanical verifier with revisions, one saved brief per day and set of interests, offline replay, and `--live` with Anthropic, OpenAI, Gemini or a local Ollama model.
 - `adapters/s3/cmd/smoke-worker`, a Lambda and one-shot container worker that tests claims, facts, traces, the kill switch and interruption on real S3 without an LLM, and a `TARGET_MODULE` build argument in the `deploy/aws` Dockerfiles for binaries with their own `go.mod`.
 - Optional pure-Go GCP ADC OAuth2 authentication adapter submodule (`adapters/gcpauth`: `golang.org/x/oauth2`, `CGO_ENABLED=0`) providing `ValidateTokenTTL` pre-flight guards and `NewRefreshingVertexProvider` (ref-counted, single-flight OAuth2 token rotation for Vertex AI `llmclient.Provider` preserving shared `ClientOptions` across unary and streaming calls while keeping only a SHA-256 token fingerprint), plus `deploy/gcp/` (`Dockerfile.cloudrun`, Cloud Run Jobs IAM/SIGTERM/GCS runbook) and `deploy/aws/` example templates (`ecs-task-definition.example.json`, `s3-lifecycle.example.json`).

@@ -1,0 +1,34 @@
+{
+  "name": "agent-loops-site",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "dev": "next dev --port 3000",
+    "build": "next build && pagefind --site out",
+    "check-links": "node scripts/check-links.mjs"
+  },
+  "dependencies": {
+    "@krantho/config": "^1.1.4",
+    "@krantho/schema": "^1.1.4",
+    "@krantho/seo": "^1.1.4",
+    "@krantho/static": "^1.1.4",
+    "@krantho/ui-react": "^1.1.4",
+    "d3-transition": "^3.0.2",
+    "github-slugger": "^2.0.0",
+    "mermaid": "^12.4.0",
+    "next": "^16.4.6",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "shiki": "^4.6.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/d3-transition": "^3.0.9",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "pagefind": "^1.6.0",
+    "typescript": "^6.0.3"
+  }
+}
