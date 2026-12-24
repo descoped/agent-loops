@@ -484,6 +484,9 @@ func (f *FactStore) Append(ctx context.Context, facts ...agentloops.Fact) error 
 		if err != nil {
 			return fmt.Errorf("marshal fact %d: %w", i, err)
 		}
+		if len(raw) >= maxFactLineBytes {
+			return fmt.Errorf("fact %d has %d bytes; the limit is %d", i, len(raw), maxFactLineBytes-1)
+		}
 		buf.Write(raw)
 		buf.WriteByte('\n')
 	}

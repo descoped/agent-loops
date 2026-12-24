@@ -24,7 +24,7 @@ Keep the agent's runtime service account strictly unable to rewrite or delete `c
      resource.name.startsWith("projects/_/buckets/YOUR_BUCKET_NAME/objects/YOUR_PREFIX/facts/") ||
      resource.name.startsWith("projects/_/buckets/YOUR_BUCKET_NAME/objects/YOUR_PREFIX/traces/")
      ```
-   - Grant a custom role with **only** `storage.objects.get` (never `storage.objects.create` or `storage.objects.delete`) on the exact sentinel object, plus `storage.buckets.get` on the bucket (required by `adapters/gcs.KillSwitch` to distinguish an absent sentinel from a missing/misnamed bucket and fail closed):
+   - Grant a custom role with **only** `storage.objects.get` (never `storage.objects.create` or `storage.objects.delete`) on the exact sentinel object, plus a role with `storage.buckets.get` and `storage.objects.list` on the bucket. `adapters/gcs.KillSwitch` needs the first to distinguish an absent sentinel from a missing bucket and fail closed. `FactStore.Query` needs the second, because a condition on object names does not apply to listing. The condition for the sentinel object:
      ```
      resource.name == "projects/_/buckets/YOUR_BUCKET_NAME/objects/YOUR_PREFIX/control/KILLSWITCH"
      ```

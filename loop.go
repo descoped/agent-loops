@@ -83,12 +83,8 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			endRunSpan(res.Err, runSpanAttrs(cfg.Name, res))
 		}
 	}()
-	if isChecker {
-		for _, pt := range cfg.ProviderTools {
-			if !ProviderToolAccess(pt).IsReadOnly() {
-				return fail(StopError, fmt.Errorf("checker refuses non-read-only provider tool %T", pt))
-			}
-		}
+	if a := toolAccess(cfg.Tools, cfg.ProviderTools); isChecker && !a.IsReadOnly() {
+		return fail(StopError, fmt.Errorf("checker refuses non-read-only tools and provider tools (access=%d)", a))
 	}
 	if err := checkPromptMedia(req.Prompt, tracker); err != nil {
 		return fail(StopError, err)
@@ -235,6 +231,9 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				resp, _, err = dispatchOne(turnCtx, route.Chat, llmReq, target.Stream, chunkCb)
 			}
 			if err != nil {
+				if cause := context.Cause(gctx); cause != nil {
+					err = fmt.Errorf("%w: %w", cause, err)
+				}
 				setFail(stopOrErr(), err)
 				return
 			}
@@ -245,10 +244,10 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				activeContainer, containerProfile = *cid, used.ProfileID
 			}
 			ctxWindow = cmp.Or(used.Spec.ContextWindow, ctxWindow)
-			prevConvTokens = tracker.RecordTurn(resp.Usage)
+			turnTokens := tracker.RecordTurn(resp.Usage)
 			convMsgs = append(convMsgs, resp.ToAssistantMessage())
 			if resp.Usage != nil && resp.Usage.InputTokens != nil && resp.Usage.OutputTokens != nil {
-				sysAccounted, accountedMsgs = true, len(convMsgs)
+				prevConvTokens, sysAccounted, accountedMsgs = turnTokens, true, len(convMsgs)
 			}
 			lastFinish, lastModel = resp.FinishReason, cmp.Or(strings.TrimSpace(resp.ModelID), used.CanonicalModel)
 			_, isPaused := resp.FinishReason.(llmclient.FinishReasonPaused)
@@ -486,7 +485,9 @@ func extractArtifact(resp *llmclient.LlmResponse, schema *ArtifactSchema, coerce
 	if json.Unmarshal(raw, &probe) == nil {
 		if c, ok := probe["content"].(string); ok && onlyArtifactKeys(probe) {
 			var art Artifact
-			_ = json.Unmarshal(raw, &art)
+			if err := json.Unmarshal(raw, &art); err != nil {
+				return StopError, Artifact{}, fmt.Errorf("decode artifact: %w", err)
+			}
 			art.Content, art.Format = c, format
 			return StopCompleted, art, nil
 		}
@@ -616,9 +617,6 @@ func checkPromptMedia(p Prompt, tracker *BudgetTracker) error {
 	for _, u := range p.Context {
 		all = append(all, u.Media...)
 	}
-	if len(all) == 0 {
-		return nil
-	}
 	b := tracker.Budget()
 	if len(all) > b.EffectiveMaxMediaBlocksPerTurn() {
 		return fmt.Errorf("prompt media block count %d exceeds limit %d", len(all), b.EffectiveMaxMediaBlocksPerTurn())
@@ -647,17 +645,21 @@ func providerToolsForTurn(pts []llmclient.ProviderTool, containerID, containerPr
 	return out
 }
 
-func checkUntrustedExec(tools []Tool, providerTools []llmclient.ProviderTool, accept bool) error {
-	var u Access
+func toolAccess(tools []Tool, providerTools []llmclient.ProviderTool) (u Access) {
 	for _, pt := range providerTools {
-		if pt == nil {
-			return errors.New("provider tools must not contain nil entries")
-		}
 		u |= ProviderToolAccess(pt)
 	}
 	for _, t := range tools {
 		u |= t.Access()
 	}
+	return u
+}
+
+func checkUntrustedExec(tools []Tool, providerTools []llmclient.ProviderTool, accept bool) error {
+	if slices.Contains(providerTools, nil) {
+		return errors.New("provider tools must not contain nil entries")
+	}
+	u := toolAccess(tools, providerTools)
 	if !accept && u&AccessUntrustedInput != 0 && u&(AccessWrite|AccessExec) != 0 && u&AccessEgress != 0 {
 		return errors.New("combining untrusted input, write/exec, and egress tools requires AcceptUntrustedExec inside an isolated runtime boundary")
 	}
@@ -672,10 +674,11 @@ func emitTrace(ctx context.Context, sink TraceSink, runID, threadID string, ev T
 }
 
 func checkRunLive(ctx context.Context, ks KillSwitch, sink TraceSink, runID, threadID string, turn int) (StopReason, error, bool) {
-	if r, ok := StopReasonFromContext(ctx); ok {
+	st, halted := CheckKillSwitch(ctx, ks)
+	if r, ok := StopReasonFromContext(ctx); ok { // before halted: a check on an ended context fails
 		return r, context.Cause(ctx), true
 	}
-	if st, halted := CheckKillSwitch(ctx, ks); halted {
+	if halted {
 		emitTrace(ctx, sink, runID, threadID, TraceEvent{TurnIndex: turn, Kind: TraceKillSwitch, StopReason: StopKillSwitched, Message: st.Reason})
 		return StopKillSwitched, fmt.Errorf("%w: %s", ErrKilled, st.Reason), true
 	}

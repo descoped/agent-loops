@@ -322,8 +322,8 @@ func localBranchExists(ctx context.Context, absRepo, branch string) (bool, error
 }
 
 func runGitCommand(ctx context.Context, absRepo string, maxOutBytes int, subArgs ...string) (string, string, bool, error) {
-	args := make([]string, 0, len(subArgs)+5)
-	args = append(args, "-C", absRepo, "--no-pager", "-c", "core.fsmonitor=false")
+	args := make([]string, 0, len(subArgs)+7)
+	args = append(args, "-C", absRepo, "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull)
 	args = append(args, subArgs...)
 
 	cmd := exec.CommandContext(ctx, "git", args...)

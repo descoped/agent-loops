@@ -108,6 +108,13 @@ func TestCitationPolicyVerifier(t *testing.T) {
 		t.Fatalf("expected insufficient_citations, got verdict=%+v err=%v", res4, err)
 	}
 
+	// A repeated URL counts once.
+	twice := verify.NewCitationPolicyVerifier(verify.CitationPolicy{MinCitations: 2})
+	resTwice, err := twice.Verify(ctx, agentloops.Artifact{Citations: []string{"https://go.dev/a", "https://go.dev/a"}}, nil)
+	if err != nil || resTwice.Passed || resTwice.Issues[0].Code != "insufficient_citations" {
+		t.Fatalf("expected insufficient_citations for a repeated URL, got verdict=%+v err=%v", resTwice, err)
+	}
+
 	// Fail closed on unresolved fact ID (must NOT count toward MinCitations).
 	res5, err := v.Verify(ctx, agentloops.Artifact{Citations: []string{"no-such-fact"}}, facts)
 	if err != nil || res5.Passed || len(res5.Issues) < 2 {

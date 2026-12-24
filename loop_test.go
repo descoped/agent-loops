@@ -2538,7 +2538,7 @@ func TestLoopContainerIDProviderToolAccessAndTypedToolOptions(t *testing.T) {
 			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64),
 			ProviderTools: []llmclient.ProviderTool{llmclient.WebSearchTool{}}, Budget: agentloops.Budget{MaxTurns: 2},
 		}, agentloops.RunRequest{RunID: "run-chk-pt", Prompt: agentloops.Prompt{Task: "verify"}})
-		if resChk.StopReason != agentloops.StopError || resChk.Err == nil || !strings.Contains(resChk.Err.Error(), "non-read-only provider tool") {
+		if resChk.StopReason != agentloops.StopError || resChk.Err == nil || !strings.Contains(resChk.Err.Error(), "non-read-only") {
 			t.Fatalf("expected checker refusal of WebSearchTool, got stop=%s err=%v", resChk.StopReason, resChk.Err)
 		}
 	})

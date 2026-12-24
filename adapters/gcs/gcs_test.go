@@ -411,6 +411,10 @@ func TestFactStoreAndTraceSink(t *testing.T) {
 		t.Fatalf("Append(2): %v", err)
 	}
 
+	// A fact that Query could not read back is refused.
+	if err := fs.Append(ctx, agentloops.Fact{ID: "big", Object: strings.Repeat("x", 4<<20)}); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("Append of an oversized fact: err=%v, want a refusal", err)
+	}
 	got, err := fs.Query(ctx, agentloops.FactQuery{Subject: "repo-a"})
 	if err != nil || len(got) != 2 {
 		t.Fatalf("Query(Subject=repo-a) = (%+v, %v), want 2 facts", got, err)
