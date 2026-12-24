@@ -31,7 +31,8 @@ runtime/awslambda/      # stdlib-only Lambda custom runtime; WithSignalInterrupt
 adapters/<name>/        # one go.mod each, pure Go: gcpauth (Vertex token rotation), gcs and s3 (cloud stores),
                         #   otel (spans and metrics), sqlite (stores), wasm (wazero plugin runtime)
 deploy/aws/, deploy/gcp/ # Dockerfiles, IAM policies and runbooks, placeholders only
-examples/               # fact_checked_digest, local_code_maintenance (cassettes), aws_worker (offline stub)
+examples/               # morning_brief (start here), fact_checked_digest, local_code_maintenance (cassettes),
+                        #   aws_worker (offline stub)
 ```
 
 Subpackages import the root package, never the reverse. `adapters/*/go.mod` point at the root with
@@ -81,7 +82,8 @@ Subpackages import the root package, never the reverse. `adapters/*/go.mod` poin
 - **Cassettes:** digests cover the whole request, so they are recorded, never written by hand. After a change to what an
   example sends, re-record from its scripted source and commit the result: `RECORD_CASSETTES=1 go test -run
   TestFactCheckedDigestEndToEndOffline ./examples/fact_checked_digest` (and `TestLocalCodeMaintenanceEndToEndOffline`
-  for `local_code_maintenance`), then run the tests again without the variable.
+  for `local_code_maintenance`, `TestMorningBriefEndToEndOffline` for `morning_brief`), then run the tests again without
+  the variable.
 - **Adapters are separate modules:** run their checks inside the directory with `GOWORK=off` (`just adapters-check` does
   all of them). A local `go.work` is ignored by git and must never be committed.
 - **`adapters/s3` and `adapters/gcs` are twins:** same ports, keys and failure rules. A fix in one goes into the other
@@ -101,6 +103,7 @@ just adapters-check       # vet, lint, race tests and CGO_ENABLED=0 tests in eve
 just loc                  # root non-test SLOC against the ceiling
 just deps-check           # root module requires only llm-client
 just fmt                  # gofmt -w .
+go run ./examples/morning_brief                # offline; --live reads the real front page and calls a model
 go run ./examples/fact_checked_digest          # offline end-to-end Maker ≠ Checker run
 go run ./examples/local_code_maintenance       # offline; --live needs ANTHROPIC_API_KEY and OPENAI_API_KEY
 go run ./examples/aws_worker                   # offline one-shot; a Lambda runtime when AWS_LAMBDA_RUNTIME_API is set

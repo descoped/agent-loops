@@ -1,0 +1,85 @@
+{
+  "scenario": "morning-brief",
+  "capabilities": [
+    "tool_use",
+    "structured_outputs"
+  ],
+  "entries": [
+    {
+      "request_digest": "ccdf6d39736ac3be8d963b16ee9d3fad4e1b139ab63edb58fb090354944fe0a3",
+      "response": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "Go, distributed systems, AI agents, databases and developer tools each have a story on the list."
+          }
+        ],
+        "finish_reason": {
+          "kind": "end_turn"
+        },
+        "usage": {
+          "input_tokens": 600,
+          "output_tokens": 120
+        },
+        "model_id": "claude-haiku-5-5"
+      }
+    },
+    {
+      "request_digest": "38ce0baed0153f57b49b51d23737af3b69353e91416e0c48b9a63a5f969ee504",
+      "response": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "{\"picks\":[{\"id\":\"101\",\"why\":\"You follow Go, and this looks at how its garbage collector works.\"},{\"id\":\"103\",\"why\":\"Delivery guarantees are a classic distributed systems question.\"},{\"id\":\"104\",\"why\":\"Other developers discuss how they test AI agents.\"},{\"id\":\"105\",\"why\":\"A database you may already use, in an unusual role.\"},{\"id\":\"999\",\"why\":\"A developer tool that takes a different approach to debugging.\"}]}"
+          }
+        ],
+        "finish_reason": {
+          "kind": "end_turn"
+        },
+        "usage": {
+          "input_tokens": 600,
+          "output_tokens": 120
+        },
+        "model_id": "claude-haiku-5-5"
+      }
+    },
+    {
+      "request_digest": "ff4be523d2f7f0441ea968825e3ca0b88c93a490e7f573fea68051d92ef84572",
+      "response": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "Go, distributed systems, AI agents, databases and developer tools each have a story on the list."
+          }
+        ],
+        "finish_reason": {
+          "kind": "end_turn"
+        },
+        "usage": {
+          "input_tokens": 600,
+          "output_tokens": 120
+        },
+        "model_id": "claude-haiku-5-5"
+      }
+    },
+    {
+      "request_digest": "29cdac656d9eab4a54c1de370de465796c9c935c176db6fc1076adbde61990b6",
+      "response": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "{\"picks\":[{\"id\":\"101\",\"why\":\"You follow Go, and this looks at how its garbage collector works.\"},{\"id\":\"103\",\"why\":\"Delivery guarantees are a classic distributed systems question.\"},{\"id\":\"104\",\"why\":\"Other developers discuss how they test AI agents.\"},{\"id\":\"105\",\"why\":\"A database you may already use, in an unusual role.\"},{\"id\":\"107\",\"why\":\"A developer tool that takes a different approach to debugging.\"}]}"
+          }
+        ],
+        "finish_reason": {
+          "kind": "end_turn"
+        },
+        "usage": {
+          "input_tokens": 600,
+          "output_tokens": 120
+        },
+        "model_id": "claude-haiku-5-5"
+      }
+    }
+  ]
+}
