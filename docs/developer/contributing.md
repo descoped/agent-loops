@@ -83,8 +83,8 @@ review. The workflow also answers comments that mention `@claude`, from the owne
 collaborators only.
 
 [pages.yml](../../.github/workflows/pages.yml) builds the website from `docs/` and `site/`, checks its links and its
-layout, and deploys it on pushes to `main`. On pull requests, it runs only when the site's packages change. To check a documentation change,
-run in `site/`:
+layout, and deploys it on pushes to `main`. On pull requests, it runs only when the site's packages change. To check a
+documentation change, run in `site/`:
 
 ```bash
 pnpm install
