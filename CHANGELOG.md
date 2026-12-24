@@ -43,13 +43,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moved host-only lifecycle helpers (`ClaimRun`, `ApprovalCheckpoint`, `HashArtifact`, `CheckResume`) into `lifecycle/` and declarative JSON turn scheduling (`LoopData`, `TurnSchedule`, `TurnRule`) into `schedule/`, exporting `Budget.Validate()` and reclaiming ~190 SLOC of root headroom while keeping the root module well under the 2,000-SLOC ceiling.
 
 ### Fixed
+- `adapters/{gcs,otel,s3,sqlite,wasm}` require a resolvable version of the root module. `go get github.com/descoped/agent-loops/adapters/<name>@latest` failed on the placeholder `v0.0.0`, because `replace` applies only inside this repository.
 - AWS guide and workers: support for the 30-minute Lambda timeout (previously 15 minutes). The smoke worker and `examples/aws_worker` set no `MaxWallClock`, and their claim TTL exceeds the maximum run duration.
 - `runtime/awslambda`: an invocation whose remaining time does not exceed the shutdown margin fails with `Runtime.TimeoutTooShort` and logs both durations. Previously, every run of such a function ended as `interrupted` without an error message.
 - `lifecycle`: `ReleaseRun` releases the claim of an incomplete run, and `CompleteRun` marks the key as completed permanently. `ClaimRun` returns the new `ErrCompleted`, which wraps `ErrClaimed`, for a completed key. Previously, a retry of an incomplete run was short-circuited until the claim expired, and a completed run was repeated after the TTL. `ClaimRun` also detects its own claim after a lost response. The workers and examples release or complete their claims.
 - The smoke worker and `examples/aws_worker` set a shutdown margin of 15 seconds (default: 5), enough to flush the trace and release the claim on slow storage.
 - The smoke worker logs the result or error of each Lambda invocation. Lambda does not log handler errors.
 - `adapters/s3`: `StateStore.Save` and `FactStore.Append` disable SDK retries per request. The S3 client keeps its default retries for reads, so a transient error in the kill switch check no longer halts a run. The smoke worker sets `IdleConnTimeout` to 5 seconds, which prevents `EOF` errors on stale connections after a Lambda freeze.
-- The example agent policy in `deploy/aws` lists `state/` in its `s3:prefix` condition, like the other prefixes. S3 evaluates the condition for `GetObject`, so a missing object under a listed prefix gives `404` (confirmed on AWS).
+- The example agent policy in `deploy/aws` lists `state/` in its `s3:prefix` condition, like the other prefixes. S3 evaluates the condition for `GetObject`, so a missing object under a listed prefix returns `404`.
 - `adapters/s3` `TraceSink` goes on to the next segment when an earlier flush was committed but its response was lost, instead of failing every later flush with `412` (as `adapters/gcs` already does).
 - `NewRouterFromProviders` refuses a provider whose kind differs from its profile's kind.
 - `verify.DecisionVerifier` counts a turn against the budget also when the provider reports no usage.

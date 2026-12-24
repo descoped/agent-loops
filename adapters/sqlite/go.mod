@@ -3,7 +3,7 @@ module github.com/descoped/agent-loops/adapters/sqlite
 go 1.26.0
 
 require (
-	github.com/descoped/agent-loops v0.0.0
+	github.com/descoped/agent-loops v0.0.0-20261224211437-f26f3d68f22c
 	modernc.org/sqlite v1.64.0
 )
 

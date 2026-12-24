@@ -41,8 +41,9 @@ Subpackages import the root package, never the reverse. `adapters/*/go.mod` poin
 ## Invariants (never violate)
 
 - **Public-repo neutrality:** every tracked file, commit and pull request is public. No private repository names, private
-  paths, internal URLs, account IDs, personal data or secrets. Plans, reviews and decisions are kept outside this
-  repository, never in tracked files.
+  paths, internal URLs, account IDs, personal data or secrets. Plans, reviews, decisions and records of
+  use (test runs, deployments, measurements) are kept outside this repository, never in tracked files, commit messages
+  or pull requests.
 - **One dependency in the root module:** the root `go.mod` requires only `github.com/descoped/llm-client/go`; everything
   else is the standard library (`just deps-check`). A connector that needs a third-party module goes in its own
   `adapters/<name>/go.mod`, pure Go (`CGO_ENABLED=0` tests pass). No cloud or SaaS SDKs, servers or databases in the root.
