@@ -32,7 +32,10 @@ import (
 const (
 	// DefaultShutdownMargin is subtracted from Lambda-Runtime-Deadline-Ms so
 	// handlers have time to flush TraceSink segments and OTel exporters before
-	// Lambda freezes the execution environment.
+	// Lambda freezes the execution environment. Against slow storage RunLoop
+	// needs up to 10 s after an interrupt, and lifecycle.ReleaseRun up to 3 s
+	// more: a handler that uses both should set WithShutdownMargin to 15 s and
+	// a function timeout well above that.
 	DefaultShutdownMargin = 5 * time.Second
 	// DefaultMaxPayloadBytes matches AWS Lambda's 6 MiB synchronous payload limit.
 	DefaultMaxPayloadBytes = 6 * 1024 * 1024
@@ -61,9 +64,10 @@ type Invocation struct {
 }
 
 // Handler processes one Lambda invocation and returns a JSON response payload.
-// Returned error messages are sent to the Lambda Runtime API /error endpoint
-// (and CloudWatch/invokers), so handlers are responsible for scrubbing any
-// sensitive values from returned errors.
+// Returned error messages are sent to the Lambda Runtime API /error endpoint,
+// which passes them to the invoker, so handlers are responsible for scrubbing any
+// sensitive values from returned errors. They do not appear in CloudWatch Logs:
+// a handler that may be invoked asynchronously must log its own failures.
 type Handler func(ctx context.Context, inv Invocation) ([]byte, error)
 
 // Option configures Run and ReportInitError.

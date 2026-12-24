@@ -44,6 +44,7 @@ type workerOutput struct {
 	Summary    string                `json:"summary,omitempty"`
 	Tokens     uint64                `json:"tokens"`
 	Traces     int                   `json:"traces"`
+	Detail     string                `json:"detail,omitempty"`
 }
 
 // offlineDemoProvider is a minimal offline Provider for runnable examples
@@ -123,7 +124,7 @@ func (w *worker) close() error {
 	return w.router.Close()
 }
 
-func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (workerOutput, error) {
+func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (out workerOutput, err error) {
 	if ev.RunKey == "" {
 		ev.RunKey = "scheduled-" + time.Now().UTC().Format("2006-01-02")
 	}
@@ -132,12 +133,10 @@ func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (wo
 	}
 
 	// Idempotent CAS run claim prevents duplicate triggers from burning tokens.
-	// Note: ClaimRun holds a TTL-bounded lease; choose TTL carefully if failed or
-	// interrupted runs should be retried quickly (or pair with a separate
-	// completion marker in StateStore for production workflows).
-	_, err := lifecycle.ClaimRun(ctx, w.stateStore, ev.RunKey, runID, 10*time.Minute, nil)
+	// A completed run keeps its key for good; any other ending releases it for a retry.
+	claim, err := lifecycle.ClaimRun(ctx, w.stateStore, ev.RunKey, runID, 10*time.Minute, nil)
 	if errors.Is(err, lifecycle.ErrClaimed) {
-		return workerOutput{RunKey: ev.RunKey, StopReason: agentloops.StopShortCircuited}, nil
+		return workerOutput{RunKey: ev.RunKey, StopReason: agentloops.StopShortCircuited, Detail: err.Error()}, nil
 	}
 	if err != nil {
 		if reason, ok := agentloops.StopReasonFromContext(ctx); ok {
@@ -145,6 +144,15 @@ func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (wo
 		}
 		return workerOutput{}, fmt.Errorf("claim run: %w", err)
 	}
+	defer func() {
+		end := lifecycle.ReleaseRun
+		if err == nil && out.StopReason == agentloops.StopCompleted {
+			end = lifecycle.CompleteRun
+		}
+		if endErr := end(ctx, w.stateStore, claim); endErr != nil {
+			out, err = workerOutput{}, errors.Join(err, endErr)
+		}
+	}()
 
 	sink := store.NewMemoryTraceSink()
 	defer func() {
@@ -209,6 +217,7 @@ func run() int {
 	defer stop()
 
 	if awslambda.IsLambdaRuntime() {
+		// Up to 13 s of clean-up after an interrupt: last trace event 5 s, trace flush 5 s, claim release 3 s.
 		err := awslambda.Run(ctx, func(invCtx context.Context, inv awslambda.Invocation) ([]byte, error) {
 			var ev taskEvent
 			if len(inv.Payload) > 0 {
@@ -221,7 +230,7 @@ func run() int {
 				return nil, err
 			}
 			return json.Marshal(out)
-		})
+		}, awslambda.WithShutdownMargin(15*time.Second))
 		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, agentloops.ErrInterrupted) {
 			fmt.Fprintf(os.Stderr, "lambda runtime: %v\n", err)
 			return 1

@@ -43,6 +43,9 @@ const (
 	// Lambda freezes the process between invocations, and S3 closes the idle connection meanwhile. A write on such a
 	// connection fails with EOF, so a connection that was idle for longer than this is not used again.
 	idleConnTimeout = 5 * time.Second
+	// With a slow S3, an interrupted run needs up to 13 s: 5 s for the last trace event, 5 s to flush the trace and 3 s to
+	// release the claim. A process that Lambda stops before that blocks its key until the claim expires.
+	shutdownMargin = 15 * time.Second
 )
 
 type event struct {
@@ -126,17 +129,18 @@ func newWorker(client s3adapter.Client, bucket, prefix string) (*worker, error) 
 	return w, nil
 }
 
-func (w *worker) handle(ctx context.Context, runID string, ev event) (result, error) {
+func (w *worker) handle(ctx context.Context, runID string, ev event) (out result, err error) {
 	if ev.RunKey == "" {
 		return result{}, errors.New("run_key is required")
 	}
 	if ev.Delay < 0 {
 		return result{}, errors.New("delay must not be negative")
 	}
-	out := result{RunID: runID, RunKey: ev.RunKey}
-	if _, err := lifecycle.ClaimRun(ctx, w.state, ev.RunKey, runID, claimTTL, nil); err != nil {
+	out = result{RunID: runID, RunKey: ev.RunKey}
+	claim, err := lifecycle.ClaimRun(ctx, w.state, ev.RunKey, runID, claimTTL, nil)
+	if err != nil {
 		if errors.Is(err, lifecycle.ErrClaimed) {
-			out.StopReason = agentloops.StopShortCircuited
+			out.StopReason, out.Detail = agentloops.StopShortCircuited, err.Error()
 			return out, nil
 		}
 		if reason, ok := agentloops.StopReasonFromContext(ctx); ok {
@@ -145,6 +149,15 @@ func (w *worker) handle(ctx context.Context, runID string, ev event) (result, er
 		}
 		return result{}, fmt.Errorf("claim run: %w", err)
 	}
+	defer func() {
+		end := lifecycle.ReleaseRun
+		if err == nil && out.StopReason == agentloops.StopCompleted {
+			end = lifecycle.CompleteRun
+		}
+		if endErr := end(ctx, w.state, claim); endErr != nil {
+			out, err = result{}, errors.Join(err, endErr)
+		}
+	}()
 	sink, err := s3adapter.NewTraceSink(w.client, w.bucket, runID, w.opts...)
 	if err != nil {
 		return result{}, err
@@ -222,10 +235,16 @@ func run() int {
 			}
 			out, err := w.handle(ctx, inv.RequestID, ev)
 			if err != nil {
+				// Lambda gives the error to the caller only, and an asynchronous call has none.
+				fmt.Fprintf(os.Stderr, "run_id=%s run_key=%q error: %v\n", inv.RequestID, ev.RunKey, err)
 				return nil, err
 			}
-			return json.Marshal(out)
-		})
+			raw, err := json.Marshal(out)
+			if err == nil {
+				fmt.Println(string(raw))
+			}
+			return raw, err
+		}, awslambda.WithShutdownMargin(shutdownMargin))
 		if err != nil && !errors.Is(err, agentloops.ErrInterrupted) {
 			fmt.Fprintln(os.Stderr, "lambda runtime:", err)
 			return 1

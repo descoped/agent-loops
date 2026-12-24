@@ -104,7 +104,7 @@ Set `AGENT_LOOPS_S3_BUCKET` and `AGENT_LOOPS_S3_PREFIX` on the task and the func
 | Interrupt | `RUN_KEY=b DELAY=5m`, then `aws ecs stop-task` | `{"run_key":"b","delay":"5m"}`, stops 5 s before the timeout | `interrupted` | 6 |
 | Kill switch | write `control/KILLSWITCH`, then `RUN_KEY=c` | write it, then `{"run_key":"c"}` | `kill_switched` | 3 |
 
-A claim lasts 20 minutes; use a new key for each check. After an interrupted run, its trace segment must be under `<prefix>/traces/`.
+A completed run keeps its key for good: running it again gives `short_circuited`. To repeat it, use a new key or delete `<prefix>/state/runs/<key>` with an administrator login; the example agent and operator roles cannot. A run that was interrupted, halted or failed releases its key, so the same key can be retried at once. A killed process, or a release that could not be saved, leaves the claim behind for up to 20 minutes; the retry then gives `short_circuited` with exit code 0 and `"detail":"run already claimed"` although the work is not done. After an interrupted run, its trace segment must be under `<prefix>/traces/`.
 
 ---
 
@@ -124,9 +124,10 @@ A claim lasts 20 minutes; use a new key for each check. After an interrupted run
 - **AWS Lambda (`provided.al2023`, `arm64`, up to 15 min):**
   - Build a zip package directly with `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bootstrap . && zip function.zip bootstrap`, or deploy `Dockerfile.lambda`.
   - Initialize a single process-wide `Router` (`NewRouter(cfg, creds, nil, "")`) once on cold start so warm invocations share `*llmclient.AimdLimiter` and HTTP connection pools.
-  - `runtime/awslambda.Run` subtracts `DefaultShutdownMargin` (5 s) from `Lambda-Runtime-Deadline-Ms` and cancels with `agentloops.ErrInterrupted` so traces and OTel metrics flush before Lambda freezes the sandbox.
+  - `runtime/awslambda.Run` subtracts `DefaultShutdownMargin` (5 s) from `Lambda-Runtime-Deadline-Ms` and cancels with `agentloops.ErrInterrupted` so traces and OTel metrics flush before Lambda freezes the sandbox. A worker that claims its runs needs more time when S3 is slow: set `awslambda.WithShutdownMargin(15 * time.Second)` (10 s for the trace, 3 s to release the claim) and a function timeout well above that, as the smoke worker does.
 - **Secrets:** Inject LLM API keys (Anthropic, OpenAI, Gemini) via ECS Task Definition `secrets` (AWS Secrets Manager / SSM Parameter Store) or Lambda environment/extension — zero AWS Secrets Manager SDK in Go code. Note that AWS Bedrock is not currently a wire adapter in `descoped/llm-client`.
 - **Observability:** Wire `adapters/otel` (`New`, then `SpanStarter()`, `Observer()` and `TraceContext()`) to AWS ADOT Collector, CloudWatch OTLP, or Grafana Cloud, and flush with `Shutdown(flushCtx)` / `ForceFlush(flushCtx)` before exit.
+- **Log failures on Lambda:** Lambda returns a handler error to the caller only, not to CloudWatch Logs. A schedule or an asynchronous call has no caller that reads it, so write one log line per failed run, as the smoke worker does.
 - **Expiry rules:** Never let a lifecycle rule cover `control/` or `state/`. It would delete `control/KILLSWITCH`, which starts the loops again, and the claims and checkpoints.
 - **Emergency Kill Switch:** Activate from the operator role with:
   ```bash

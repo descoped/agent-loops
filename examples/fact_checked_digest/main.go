@@ -124,12 +124,13 @@ func runDigest(
 	stateDir, workspaceDir, idempotencyKey, runID string,
 	now func() time.Time,
 	providers map[string]llmclient.Provider,
-) (digestOutcome, error) {
+) (out digestOutcome, err error) {
 	stateStore, err := store.NewFSStateStore(filepath.Join(stateDir, "state"))
 	if err != nil {
 		return digestOutcome{}, fmt.Errorf("state store: %w", err)
 	}
-	if _, err := lifecycle.ClaimRun(ctx, stateStore, idempotencyKey, runID, time.Hour, now); err != nil {
+	claim, err := lifecycle.ClaimRun(ctx, stateStore, idempotencyKey, runID, time.Hour, now)
+	if err != nil {
 		if errors.Is(err, lifecycle.ErrClaimed) {
 			return digestOutcome{
 				Result: agentloops.RunResult{RunID: runID, StopReason: agentloops.StopShortCircuited},
@@ -137,6 +138,14 @@ func runDigest(
 		}
 		return digestOutcome{}, fmt.Errorf("claim run: %w", err)
 	}
+	defer func() {
+		// The saved draft is this run's result; approval happens outside it. A failed run releases its key for a retry.
+		end := lifecycle.CompleteRun
+		if err != nil {
+			end = lifecycle.ReleaseRun
+		}
+		err = errors.Join(err, end(ctx, stateStore, claim))
+	}()
 
 	factsPath := filepath.Join(stateDir, "facts.jsonl")
 	factStore, err := store.NewJSONLFactStore(factsPath)
