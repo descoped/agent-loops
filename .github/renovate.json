@@ -49,6 +49,25 @@
         "github-actions"
       ],
       "groupName": "GitHub Actions"
+    },
+    {
+      "description": "The site's npm packages, one group after a one-day soak.",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "!@krantho/**"
+      ],
+      "minimumReleaseAge": "1 day",
+      "groupName": "site dependencies"
+    },
+    {
+      "description": "krantho is Descoped's own; its releases are used the day they come out.",
+      "matchPackageNames": [
+        "@krantho/**"
+      ],
+      "minimumReleaseAge": null,
+      "groupName": "krantho"
     }
   ],
   "minimumReleaseAge": "3 days",

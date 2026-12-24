@@ -1,0 +1,7 @@
+packages:
+  - .
+# pnpm installs nothing younger than a day, the same as Renovate (.github/renovate.json).
+minimumReleaseAge: 1440
+# krantho is Descoped's own; its releases are used the day they come out
+minimumReleaseAgeExclude:
+  - '@krantho/*'

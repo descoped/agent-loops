@@ -31,6 +31,8 @@ runtime/awslambda/      # stdlib-only Lambda custom runtime; WithSignalInterrupt
 adapters/<name>/        # one go.mod each, pure Go: gcpauth (Vertex token rotation), gcs and s3 (cloud stores),
                         #   otel (spans and metrics), sqlite (stores), wasm (wazero plugin runtime)
 deploy/aws/, deploy/gcp/ # Dockerfiles, IAM policies and runbooks, placeholders only
+docs/, site/            # documentation in Markdown; the website https://al.descoped.io renders it (site/README.md).
+                        #   pages.yml builds it on main; `just check` does not cover it
 examples/               # morning_brief (start here), fact_checked_digest, local_code_maintenance (cassettes),
                         #   aws_worker (offline stub)
 ```

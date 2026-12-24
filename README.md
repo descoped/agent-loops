@@ -2,6 +2,8 @@
 
 Cloud-agnostic, local-first, serverless agent loop orchestrator in Go, built directly on [`descoped/llm-client`](https://github.com/descoped/llm-client).
 
+Documentation: <https://al.descoped.io>
+
 ## Installation
 
 Go 1.26 or later:
