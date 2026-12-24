@@ -11,7 +11,7 @@ above it: routing roles to models, the append-only loop, budgets and kill switch
 Checker verification, and local harness tools. It is a library: there is no CLI, server, or database in the core.
 Domain workflows (what a loop is for) live in the host programs that import it, never here.
 
-**Status:** unreleased, nothing tagged. Go 1.26 floor; CI runs the floor and the latest stable.
+**Status:** released from `0.1.0`; the API can change before 1.0. Go 1.26 floor; CI runs the floor and the latest stable.
 
 ## Repository layout
 
@@ -35,8 +35,9 @@ examples/               # morning_brief (start here), fact_checked_digest, local
                         #   aws_worker (offline stub)
 ```
 
-Subpackages import the root package, never the reverse. `adapters/*/go.mod` point at the root with
-`replace github.com/descoped/agent-loops => ../..` until the first tag.
+Subpackages import the root package, never the reverse. `adapters/*/go.mod` build against the working tree through
+`replace github.com/descoped/agent-loops => ../..`. Users of an adapter do not get the `replace`: they get the version in
+`require`, which must be the version being released (`.github/scripts/check-release.sh`).
 
 ## Invariants (never violate)
 
@@ -93,6 +94,18 @@ Subpackages import the root package, never the reverse. `adapters/*/go.mod` poin
   `just adapters-check` only compiles them.
 - **Sharing the checkout:** another assistant may work in this checkout at the same time. Leave other sessions'
   uncommitted or untracked files and branches alone; work on your own branch, or in a worktree.
+
+## Releases
+
+One version for the root module and all adapters. Only on the owner's word:
+
+1. Pull request: `## [Unreleased]` in `CHANGELOG.md` becomes `## [X.Y.Z] - date`, and every `adapters/*/go.mod` that
+   requires the root module requires `vX.Y.Z`. Check with `.github/scripts/check-release.sh X.Y.Z`. Merge and wait for CI
+   on `main`.
+2. Optional dry run: `gh workflow run release.yml -f version=X.Y.Z`.
+3. Tag `vX.Y.Z` on `main` and push it. `release.yml` tags the adapters on the same commit, installs every module from
+   `proxy.golang.org` and creates the GitHub release from the changelog section. Do not run `go get` for the version
+   before the tag exists: the proxy caches "not found" for up to 30 minutes.
 
 ## Commands
 

@@ -7,7 +7,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.34.2
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2
 	github.com/aws/smithy-go v1.31.2
-	github.com/descoped/agent-loops v0.0.0-20261224211437-f26f3d68f22c
+	github.com/descoped/agent-loops v0.1.0
 	github.com/descoped/llm-client/go v0.4.1
 )
 

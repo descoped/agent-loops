@@ -1,0 +1,130 @@
+name: Release
+
+# Releases the root module and every adapter module at one version.
+#
+# A tag v<version> on main starts a release: the workflow checks the commit, tags adapters/<name>/v<version> on the same
+# commit, installs every module from proxy.golang.org into an empty module and creates the GitHub release with the
+# section of CHANGELOG.md. Started by hand, it is a dry run: it only checks that main can be released as the version.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to check, for example 0.1.0 (no tag and no release)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TAG: ${{ github.event_name == 'push' && github.ref_name || format('v{0}', inputs.version) }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the commit, the changelog and the adapter modules
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || fail "$GITHUB_SHA is not on main"
+          .github/scripts/check-release.sh "${TAG#v}"
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --commit "$GITHUB_SHA" \
+            --status success --json databaseId --jq length)
+          [ "$runs" -ge 1 ] || fail "CI has not succeeded on main for $GITHUB_SHA"
+
+  tag:
+    needs: check
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Tag the adapter modules
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for mod in adapters/*/go.mod; do
+            tag="$(dirname "$mod")/$TAG"
+            existing=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f 1)
+            if [ -z "$existing" ]; then
+              git tag -a "$tag" -m "$tag" "$GITHUB_SHA"
+              git push origin "refs/tags/$tag"
+            elif [ "$existing" != "$GITHUB_SHA" ]; then
+              echo "::error::$tag already exists on $existing"
+              exit 1
+            fi
+          done
+
+  # Installs each module as a user does. The proxy caches "not found" for up to 30 minutes, so it is asked only after the
+  # tags exist.
+  install:
+    needs: tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Install every module from proxy.golang.org
+        env:
+          GOPROXY: https://proxy.golang.org
+        run: |
+          root=github.com/descoped/agent-loops
+          for module in "$root" $(printf "$root/%s\n" adapters/*/); do
+            module=${module%/}
+            dir=$(mktemp -d)
+            cd "$dir"
+            go mod init example.com/install >/dev/null 2>&1
+            for attempt in $(seq 35); do
+              if go get "$module@$TAG"; then break; fi
+              [ "$attempt" -lt 35 ] || { echo "::error::$module@$TAG cannot be installed"; exit 1; }
+              sleep 60
+            done
+            go build "$module"
+            cd "$GITHUB_WORKSPACE"
+          done
+
+  release:
+    needs: install
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/release-notes.sh "${TAG#v}" >"$RUNNER_TEMP/notes.md"
+          prerelease=()
+          [[ $TAG != *-* ]] || prerelease=(--prerelease)
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag "${prerelease[@]}" \
+            --title "agent-loops ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md"

@@ -2,6 +2,17 @@
 
 Cloud-agnostic, local-first, serverless agent loop orchestrator in Go, built directly on [`descoped/llm-client`](https://github.com/descoped/llm-client).
 
+## Installation
+
+Go 1.26 or later:
+
+```bash
+go get github.com/descoped/agent-loops@latest
+go get github.com/descoped/agent-loops/adapters/s3@latest   # an adapter, when needed
+```
+
+The API can change before version 1.0.
+
 ## Boundary
 
 - **`descoped/llm-client`** owns the wire boundary: validated profiles and credentials, vendor adapters, streaming aggregation, timeouts, `429` retries, observers, and offline cassettes.

@@ -7,56 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-24
+
+The first release: a Go library for bounded agent loops, built on
+[`descoped/llm-client`](https://github.com/descoped/llm-client). Documentation: https://al.descoped.io
+
 ### Added
-- `examples/morning_brief`, a small first example that picks five Hacker News stories for a reader: one model, a mechanical verifier with revisions, one saved brief per day and set of interests, offline replay, and `--live` with Anthropic, OpenAI, Gemini or a local Ollama model.
-- `adapters/s3/cmd/smoke-worker`, a Lambda and one-shot container worker that tests claims, facts, traces, the kill switch and interruption on real S3 without an LLM, and a `TARGET_MODULE` build argument in the `deploy/aws` Dockerfiles for binaries with their own `go.mod`.
-- Optional pure-Go GCP ADC OAuth2 authentication adapter submodule (`adapters/gcpauth`: `golang.org/x/oauth2`, `CGO_ENABLED=0`) providing `ValidateTokenTTL` pre-flight guards and `NewRefreshingVertexProvider` (ref-counted, single-flight OAuth2 token rotation for Vertex AI `llmclient.Provider` preserving shared `ClientOptions` across unary and streaming calls while keeping only a SHA-256 token fingerprint), plus `deploy/gcp/` (`Dockerfile.cloudrun`, Cloud Run Jobs IAM/SIGTERM/GCS runbook) and `deploy/aws/` example templates (`ecs-task-definition.example.json`, `s3-lifecycle.example.json`).
-- Optional pure-Go Google Cloud Storage adapter submodule (`adapters/gcs`: `cloud.google.com/go/storage`, `CGO_ENABLED=0`) with full `adapters/s3` parity: conditional `Generation`-based CAS `StateStore` (`DoesNotExist` / `GenerationMatch`, mapping `412` and `404` on non-empty `Version` to `ErrVersionConflict`), fail-closed IAM-isolatable sentinel `KillSwitch`, sharded create-only `FactStore`, segmented preemption-safe `TraceSink`, offline loopback unit tests, and an opt-in live integration smoke suite (`//go:build integration`).
-- W3C Trace Context propagation (`RouterConfig.TraceContext` + `adapters/otel` `Instrumentation.TraceContext()` injecting active span `traceparent`/`tracestate` onto outgoing LLM HTTP attempts), per-profile private CA & mTLS options (`ProfileClientConfig.TrustAnchorsPEM` and `ClientIdentity`), and single-call typed `verify.DecisionVerifier` (`verify/decision.go` evaluating calibrated `llmclient.Decider` `yes_no`/`choice`/`score` rubrics with optional confidence floors, shared-budget token accounting, and `ImageBlock` `PartsState` support).
-- Live S3/R2 integration smoke test suite in `adapters/s3/s3_integration_test.go` (`//go:build integration`, verifying CAS `StateStore`, concurrent `lifecycle.ClaimRun`, `ApprovalCheckpoint`/`CheckResume`, IAM-restricted `KillSwitch`, sharded `FactStore`, and segmented `TraceSink` with automatic prefix cleanup) plus `deploy/aws/` blueprints (`Dockerfile.fargate`, `Dockerfile.lambda`, least-privilege Agent and Operator IAM policies, and local-first → cloud runbook).
-- Zero-dependency AWS Lambda custom runtime (`provided.al2023`) runner and ECS Fargate Spot signal helper in `runtime/awslambda` (`Run`, `ReportInitError`, `IsLambdaRuntime`, `WithSignalInterrupt`, translating `Lambda-Runtime-Deadline-Ms` minus shutdown margin and `SIGTERM` into `ErrInterrupted` / `StopInterrupted`), plus the dual-mode offline `examples/aws_worker` reference binary.
-- Host-injected HTTP auth headers on `tools/http` (`WithHeaderProvider`, requiring `WithAllowedHosts`, refusing `Host` overrides, scrubbing provider error details, and stripping all injected plus `Authorization`/`Proxy-Authorization`/`Cookie`/`Cookie2` headers on cross-origin redirects), read-only `Router` introspection accessors (`Profiles`, `Catalog`, `Provider`, `Roles`), and opt-in tri-state catalog reconciliation in `health/` (`ReconcileRouter` backed by `ListModels` + `llmclient.ReconcileCatalog`, distinguishing blocking `UnlistedReferenced` models, informational `Uncataloged` models, published `CapabilityMismatches`, `StatusUnsupported`, and `StatusError`).
-- Multimodal user-turn support on `Untrusted.Media` (`Trusted` remains strictly text-only; each `Untrusted` frame includes `media_sha256` and emits its media blocks immediately after its frame) bounded by `Budget` media caps before turn 0, Visual Checker support (`Artifact.Media` attached by hosts calling `verify.Checker.Verify` directly or via a wrapping `Verifier` is forwarded as `Untrusted.Media` and hashed by `lifecycle.HashArtifact`), opt-in `tools/workspace` `ReadMediaTool()` (`read_media`, `os.Root`-confined with magic-byte MIME validation), backward-compatible `Media` forwarding in `plugin/protocol.go`, and allowlisted MCP `image` block mapping in `plugin/mcp`.
-- Intra-loop `CodeExecutionTool` `ContainerID` continuity on Anthropic/OpenAI (`RunResult.ContainerID`, never auto-carried across Revisions or into Checker, never sent to Gemini), granular `ProviderToolAccess` (enforced by `AcceptUntrustedExec` lint and checker read-only guards), fluent `WithStrict` / `WithDeferLoading` options on `NewTypedTool`, and rune-safe structured citation extraction + 0-token `CitationPolicyVerifier` in `verify/citations.go`.
-- Optional pure-Go AWS S3 & Cloudflare R2 adapter submodule (`adapters/s3`: `aws-sdk-go-v2/service/s3`, `CGO_ENABLED=0`) implementing `StateStore` (single-part conditional `PutObject` mapping `412`, `409 ConditionalRequestConflict`, and `404` on non-empty `Version` to `ErrVersionConflict`), fail-closed sentinel `KillSwitch`, sharded create-only `FactStore`, and segmented preemption-safe `TraceSink`.
-- Minimal zero-dependency `SpanStarter` context-parenting hook in core (`LoopConfig.SpanStarter`, `SharedRun.SpanStarter`; `OnChunk` now receives the turn span context) plus optional pure-Go OpenTelemetry adapter submodule (`adapters/otel`: bridges `agent.run`/`revision`/`turn`/`tool`/`verify`/`claim` spans and low-cardinality `io.descoped.agent_loops.*` metrics with `github.com/descoped/llm-client/otel/go v0.2.0`, zero metric double-counting, companion Grafana dashboard).
-- `RouterConfig.Observer` for synchronous context-preserving `llmclient.LlmObserver` fan-out (with panic isolation) alongside `TraceSink`, context-scoped reusable `Router` support (`RunID`, `ThreadID`, and `TraceSink` resolved from `SharedRunFromContext`), enriched `TraceRouteFallback` diagnostics (`rate_limit_reason`, `retry_after_seconds`, `http_status`, `timeout_phase`), and same-profile skipping on `RateLimitReasonQuota`.
-- Mechanical budget caps for server-side web searches (`Budget.MaxWebSearchRequests`, checked between authoring turns while preserving the checker reserve and stopping authoring with `StopMaxTokens`) and encoded tool media outputs (`Budget.MaxToolMediaBytes`, `Budget.MaxTotalMediaBytes`, `Budget.MaxMediaBlocksPerTurn`, plus `Usage.MediaBytes`), failing closed with `IsError: true` instead of truncating binary payloads, refusing media when `ToolOutput.IsError` is true or a block/source is unsupported/nil, and recording media counts/bytes on `TraceToolEnd`.
-- Initial Go 1.26+ repository foundation, `justfile`, `golangci-lint` configuration, and GitHub Actions CI and review workflows.
-- Core contracts (`StopReason`, `Access`, `Budget`/`Reserve`, `Prompt` `Trusted`/`Untrusted` framing, strict JSON config decoding, `BudgetTracker`, `StartGuard`, and `NewTypedTool`), plus zero-dependency host packages `lifecycle/` (`ClaimRun`, `ApprovalCheckpoint`/`CheckResume`) and `schedule/` (`LoopData`, `TurnSchedule`).
-- Zero-dependency stores (`store/`: memory, local FS CAS with `O_CREATE|O_EXCL` lockfiles, JSONL fact/trace stores, file kill switch) and read-only `os.Root` workspace tools (`tools/workspace/`).
-- Fail-closed multi-profile `Router` (`NewRouter`, `NewRouterFromProviders`, startup validation, distinct-checker enforcement, bounded observer bridge, and 12-kind failover matrix) and bounded append-only `RunLoop` (structured/coerced finalize turns, compaction, tool resilience, guards, and cassette replay).
-- Maker ≠ Checker orchestration (`RunVerified`), mechanical-first `verify.Chain`, deterministic `verify.FactVerifier`, read-only-enforced `verify.Checker`, and offline replay-cassette example (`examples/fact_checked_digest`).
-- Opt-in per-role and per-turn streaming (`RoleConfig.Stream`, `TurnTarget.Stream`, `LoopConfig.OnChunk`, `Router.DispatchRoleStream`, and `ProfileClientConfig` `awaiting_response` / `stream_idle` durations) with fail-closed `CapabilityStreaming` validation and pre-first-chunk failover.
-- Read-write `os.Root` workspace tools (`tools/workspace`: `write_file`, `edit_file`, and allowlisted `run_command` with scrubbed environment and process-group reaping) and git worktree/inspect tools (`tools/git`: `CreateWorktree`, `RemoveWorktree`, `git_status`, `git_diff`, `git_log`).
-- SSRF-guarded, DNS-pinned, redirect-free outbound HTTP tool (`tools/http`: `http_fetch`) with strict host allowlisting and bounded response capture.
-- Versioned plugin wire protocol and stdio subprocess host (`plugin/protocol.go`, `plugin/stdio.go`) plus zero-dep stdio MCP client (`plugin/mcp`) with host-assigned `Access` masks.
-- Optional pure-Go SQLite adapter submodule (`adapters/sqlite`: `modernc.org/sqlite` implementing `StateStore`, `FactStore`, `TraceSink`, and `KillSwitch`) and `just adapters-check` + CI `adapters` matrix job.
-- Optional pure-Go WebAssembly WASI Preview 1 plugin adapter submodule (`adapters/wasm`: `wazero` with zero host FS/network/env/args, fresh per-call instances, bounded stdout/stderr, memory-page caps, and `WithCloseOnContextDone` timeout enforcement).
-- Offline/live local code maintenance example (`examples/local_code_maintenance`) demonstrating isolated git worktree edits, `run_command` verification, read-only git Checker inspection, CAS `ApprovalCheckpoint` persistence, RFC 8785 cassette replay, and `--live` streaming mode.
 
-### Changed
-- Upgraded `github.com/descoped/llm-client/go` across root and all six adapter submodules from `v0.4.0` to `v0.4.1` (picking up unified single-budget `connect_timeout` across TCP connect, HTTP proxy tunnel, and TLS handshake; `github.com/descoped/llm-client/otel/go` remains at `v0.4.0`).
-- Upgraded `github.com/descoped/llm-client/go` across root and all adapter submodules (plus `github.com/descoped/llm-client/otel/go` in `adapters/otel`) from `v0.2.0` to `v0.4.0`: migrated `LlmProvider` → `Provider` + `Chat` (failing closed if a role or `SingleProvider` resolves to a non-chat provider such as `system_one`), `ProviderCapability`/`CapabilitySet` → `ChatCapability`/`ChatCapabilitySet`, `ChatOnly` → `NoCalls`, nil-safe pointer `*TokenUsage` / `*uint64` counts in `BudgetTracker.RecordTurn` and `Router` observer traces, fail-closed handling of `FinishReasonMalformedOutput` (discarding answers without executing tool calls), and opaque handling/compaction stripping of `TextBlock.Signature` and `TextBlock.Phase`.
-- `AcceptUntrustedExec` startup lint now computes provider-tool access via `ProviderToolAccess` (so combining e.g. `WebSearchTool` + `CodeExecutionTool` yields `AccessUntrustedInput | AccessEgress | AccessExec` and requires `AcceptUntrustedExec: true`, while read-only `ToolSearchTool` no longer triggers false positives).
-- Recalibrated the root `loc` ceiling in `justfile` and CI from 2,000 to 2,200 non-blank, non-comment SLOC (per approved v0.2 product plan) so `llm-client v0.2.0` media/web-search caps, multi-observer/reusable `Router`, `SpanStarter`, `ContainerID`, and multimodal `Prompt` stay clear and readable without compressing code into one-liners.
-- Moved host-only lifecycle helpers (`ClaimRun`, `ApprovalCheckpoint`, `HashArtifact`, `CheckResume`) into `lifecycle/` and declarative JSON turn scheduling (`LoopData`, `TurnSchedule`, `TurnRule`) into `schedule/`, exporting `Budget.Validate()` and reclaiming ~190 SLOC of root headroom while keeping the root module well under the 2,000-SLOC ceiling.
+- **Loops:** `RunLoop` runs a conversation with tools until the model finishes or a limit ends it. Every run ends with
+  one of ten stop reasons, each with a process exit code. Optional: a finalize turn that returns JSON for a schema,
+  streaming, compaction and a schedule of roles per turn.
+- **Limits:** a `Budget` caps turns, tokens, wall-clock time, tool calls, tool output, web searches and media. A kill
+  switch stops a run from outside; a kill switch that cannot be read also stops it.
+- **Routing:** `Router` maps roles to models with fallbacks, and validates profiles, credentials and capabilities before
+  the first request. `health` compares the model catalog with the provider's list of models.
+- **Verification:** `RunVerified` runs a maker, verifies its draft and starts a revision with the findings. The verifiers
+  in `verify` check facts and citations without a model, or use a second model with read-only tools.
+- **Prompts and tool access:** instructions and external content are separate types. A run is refused when its tools
+  combine untrusted input, write or exec access, and network access, unless the program accepts it.
+- **Idempotency and approval:** `lifecycle` claims a key before a run, completes or releases it afterwards, and verifies an
+  approval checkpoint before a run resumes.
+- **Tools:** workspace files confined to one directory, commands from an allowlist, git worktrees and inspection, and HTTP
+  with protection against server-side request forgery. Plugins run as a subprocess, as an MCP server or as WebAssembly.
+- **Stores:** state, facts, traces and the kill switch in memory or on the filesystem.
+- **AWS Lambda and containers:** `runtime/awslambda` is a custom runtime without the AWS SDK. It ends a run before the
+  function's timeout, and `WithSignalInterrupt` does the same for `SIGTERM` in a container. `deploy/` has Dockerfiles,
+  IAM policies and guides for AWS and Google Cloud.
+- **Adapters,** each a separate Go module at the same version:
+  - `adapters/s3` and `adapters/gcs`: stores on Amazon S3, Cloudflare R2 and Google Cloud Storage.
+  - `adapters/sqlite`: stores in SQLite.
+  - `adapters/otel`: OpenTelemetry spans and metrics, with a Grafana dashboard.
+  - `adapters/gcpauth`: refresh of Google Cloud access tokens for Vertex AI.
+  - `adapters/wasm`: the runtime for WebAssembly plugins.
+- **Examples** that run offline from recorded responses: `morning_brief`, `fact_checked_digest` and
+  `local_code_maintenance`.
 
-### Fixed
-- `adapters/{gcs,otel,s3,sqlite,wasm}` require a resolvable version of the root module. `go get github.com/descoped/agent-loops/adapters/<name>@latest` failed on the placeholder `v0.0.0`, because `replace` applies only inside this repository.
-- AWS guide and workers: support for the 30-minute Lambda timeout (previously 15 minutes). The smoke worker and `examples/aws_worker` set no `MaxWallClock`, and their claim TTL exceeds the maximum run duration.
-- `runtime/awslambda`: an invocation whose remaining time does not exceed the shutdown margin fails with `Runtime.TimeoutTooShort` and logs both durations. Previously, every run of such a function ended as `interrupted` without an error message.
-- `lifecycle`: `ReleaseRun` releases the claim of an incomplete run, and `CompleteRun` marks the key as completed permanently. `ClaimRun` returns the new `ErrCompleted`, which wraps `ErrClaimed`, for a completed key. Previously, a retry of an incomplete run was short-circuited until the claim expired, and a completed run was repeated after the TTL. `ClaimRun` also detects its own claim after a lost response. The workers and examples release or complete their claims.
-- The smoke worker and `examples/aws_worker` set a shutdown margin of 15 seconds (default: 5), enough to flush the trace and release the claim on slow storage.
-- The smoke worker logs the result or error of each Lambda invocation. Lambda does not log handler errors.
-- `adapters/s3`: `StateStore.Save` and `FactStore.Append` disable SDK retries per request. The S3 client keeps its default retries for reads, so a transient error in the kill switch check no longer halts a run. The smoke worker sets `IdleConnTimeout` to 5 seconds, which prevents `EOF` errors on stale connections after a Lambda freeze.
-- The example agent policy in `deploy/aws` lists `state/` in its `s3:prefix` condition, like the other prefixes. S3 evaluates the condition for `GetObject`, so a missing object under a listed prefix returns `404`.
-- `adapters/s3` `TraceSink` goes on to the next segment when an earlier flush was committed but its response was lost, instead of failing every later flush with `412` (as `adapters/gcs` already does).
-- `NewRouterFromProviders` refuses a provider whose kind differs from its profile's kind.
-- `verify.DecisionVerifier` counts a turn against the budget also when the provider reports no usage.
-- `RunVerified` returns the maker's `ContainerID` in `RunResult`.
-- Implemented `KillSwitch` (`KillSwitch()`, `SetKillSwitch`, `Check`) in `adapters/sqlite` backed by a single-row `kill_switch` table (matching fail-closed closed-store semantics and the existing documentation).
-- Upgraded `github.com/descoped/llm-client/go` across root and adapter submodules to released `v0.2.0`: switched capability checks from removed `CapabilitiesFor` to `Capabilities`, updated `LlmObserver` to accept `context.Context` and emit `model`/`provider_kind`/`provider`/`queued_ms` on `llm_attempt` traces, exposed `ProfileClientConfig.RetryPolicy` and `Limiter`, wired `LoopConfig.ProviderTools`, `TurnTarget.ProviderOptions`, `ToolOutput.Media`/`Data`, and `Usage.WebSearchRequests`, continued `FinishReasonPaused` turns inside existing budgets (preserving phase and skipping immediate compaction), counted `ProviderTools` as `AccessUntrustedInput|AccessEgress` in `AcceptUntrustedExec` lint, and treated `ProviderToolBlock` plus `ToolUseBlock.Namespace`/`Toolset` as provider-opaque at entry and compaction.
-- Calibrated the root `loc` gate in `justfile` and CI from 1,500 raw lines to 2,000 non-blank, non-comment SLOC so doc comments are not penalized while keeping the core router and loop cleanly in root `package agentloops` without `internal/` indirection.
-- Added `AcceptUntrustedExec` lethal-trifecta startup lint in `RunLoop` (protecting `RunVerified` as well), failing closed with `StopError` before turn 0 when tools combine `AccessUntrustedInput`, `AccessWrite|AccessExec`, and `AccessEgress` without opt-in.
-- Ignored local `go.work` and `go.work.sum` in `.gitignore` and updated `justfile` `deps-check` to run with `GOWORK=off`.
+### Installation
+
+```sh
+go get github.com/descoped/agent-loops@v0.1.0
+go get github.com/descoped/agent-loops/adapters/s3@v0.1.0   # an adapter, when needed
+```
+
+Go 1.26 or later is required. The API can change before version 1.0.
