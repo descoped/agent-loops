@@ -10,6 +10,8 @@ Reference blueprints for running `agent-loops` at **$0 idle cost** on AWS Lambda
 |---|---|
 | `Dockerfile.fargate` | Static `CGO_ENABLED=0` `distroless/static-debian12:nonroot` image for ECS Fargate Spot. |
 | `Dockerfile.lambda` | Static `CGO_ENABLED=0` `provided.al2023` image using `runtime/awslambda` (works locally with Lambda RIE and on AWS Lambda). |
+| `ecs-task-definition.example.json` | Example ARM64 ECS Fargate Spot task definition (`stopTimeout: 120`, read-only rootfs, SSM secret injection). |
+| `s3-lifecycle.example.json` | Example S3 lifecycle policy expiring `<prefix>/traces/*` after 30 days and aborting incomplete multipart uploads. |
 | `iam-agent-policy.json` | Least-privilege IAM policy for the ECS Task Role / Lambda Execution Role (read-only immutable `control/KILLSWITCH`). |
 | `iam-operator-killswitch-policy.json` | Separate operator IAM policy to activate or clear `control/KILLSWITCH`. |
 

@@ -1,0 +1,56 @@
+{
+  "family": "agent-loops-worker",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "runtimePlatform": {
+    "cpuArchitecture": "ARM64",
+    "operatingSystemFamily": "LINUX"
+  },
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "arn:aws:iam::YOUR_ACCOUNT_ID:role/agent-loops-ecs-execution-role",
+  "taskRoleArn": "arn:aws:iam::YOUR_ACCOUNT_ID:role/agent-loops-agent-role",
+  "containerDefinitions": [
+    {
+      "name": "worker",
+      "image": "YOUR_ACCOUNT_ID.dkr.ecr.YOUR_REGION.amazonaws.com/agent-loops-worker:latest",
+      "essential": true,
+      "readonlyRootFilesystem": true,
+      "stopTimeout": 120,
+      "environment": [
+        {
+          "name": "AGENT_LOOPS_S3_BUCKET",
+          "value": "YOUR_BUCKET_NAME"
+        },
+        {
+          "name": "AGENT_LOOPS_S3_PREFIX",
+          "value": "YOUR_PREFIX"
+        },
+        {
+          "name": "AWS_REGION",
+          "value": "YOUR_REGION"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "ANTHROPIC_API_KEY",
+          "valueFrom": "arn:aws:ssm:YOUR_REGION:YOUR_ACCOUNT_ID:parameter/agent-loops/anthropic-api-key"
+        },
+        {
+          "name": "OPENAI_API_KEY",
+          "valueFrom": "arn:aws:ssm:YOUR_REGION:YOUR_ACCOUNT_ID:parameter/agent-loops/openai-api-key"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/agent-loops-worker",
+          "awslogs-region": "YOUR_REGION",
+          "awslogs-stream-prefix": "worker"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "Rules": [
+    {
+      "ID": "expire-agent-loops-traces",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "YOUR_PREFIX/traces/"
+      },
+      "Expiration": {
+        "Days": 30
+      }
+    },
+    {
+      "ID": "abort-incomplete-multipart-uploads",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "YOUR_PREFIX/"
+      },
+      "AbortIncompleteMultipartUpload": {
+        "DaysAfterInitiation": 1
+      }
+    }
+  ]
+}
