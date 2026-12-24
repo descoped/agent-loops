@@ -35,7 +35,7 @@ adapters-check:
         dir=$(dirname "$mod"); \
         echo "Checking submodule $dir"; \
         (cd "$dir" && GOWORK=off go vet ./... && GOWORK=off golangci-lint run ./... && GOWORK=off go test -race -count=1 ./... && CGO_ENABLED=0 GOWORK=off go test -count=1 ./...); \
-        if [ "$dir" = "adapters/s3" ]; then \
+        if [ "$dir" = "adapters/s3" ] || [ "$dir" = "adapters/gcs" ]; then \
             (cd "$dir" && GOWORK=off go test -tags=integration -c -o /dev/null .); \
         fi; \
     done
