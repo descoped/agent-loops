@@ -100,6 +100,17 @@ async function checkScreen(browser, engine, screen, base) {
     const name = where.split('/').filter(Boolean).at(-1) ?? 'home'
     await page.screenshot({ path: join(shots, `${engine}-${screen.name}-${name}${what}.png`) })
   }
+  // WebKit loses a tap on a button that React has not hydrated yet, and a slow machine hydrates after the network is idle
+  const open = async (path) => {
+    await page.goto(base + path, { waitUntil: 'networkidle' })
+    await page
+      .waitForFunction(
+        () => Object.keys(document.querySelector('.menu-button')).some((key) => key.startsWith('__reactProps')),
+        null,
+        { timeout: 15_000 },
+      )
+      .catch(() => report(['React does not hydrate the page']))
+  }
   page.on('pageerror', (error) => {
     // WebKit says this when the test leaves a page whose links are still being loaded ahead. Only for the site's own
     // address: a request to another one can really be refused
@@ -110,7 +121,7 @@ async function checkScreen(browser, engine, screen, base) {
 
   for (const path of pages) {
     where = path
-    await page.goto(base + path, { waitUntil: 'networkidle' })
+    await open(path)
     report(await page.evaluate(layoutProblems))
     await shoot('')
 
@@ -170,7 +181,7 @@ async function checkScreen(browser, engine, screen, base) {
   }
 
   where = 'search'
-  await page.goto(base + '/', { waitUntil: 'networkidle' })
+  await open('/')
   await press(page.locator('.search-button'))
   await page.locator('.search-input').fill('kill switch')
   await page.waitForSelector('.search-hit', { timeout: 10_000 }).catch(() => report(['no results']))
