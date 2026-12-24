@@ -113,6 +113,7 @@ A claim lasts 20 minutes; use a new key for each check. After an interrupted run
 - **S3 client:** Keep the SDK's default retries. `adapters/s3` makes one attempt for `StateStore.Save` and `FactStore.Append` itself, so a lost HTTP response on a succeeded conditional write is not retried into a false `412` conflict, and reads such as the kill switch check may retry.
 - **Idle connections on Lambda:** Lambda freezes the process between invocations, and S3 closes the idle connection meanwhile. The next write on it fails with `EOF`. Give the client an `IdleConnTimeout` of a few seconds, as `adapters/s3/cmd/smoke-worker` does:
   ```go
+  // awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
   cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithHTTPClient(
   	awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) { tr.IdleConnTimeout = 5 * time.Second }),
   ))

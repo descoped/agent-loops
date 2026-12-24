@@ -422,6 +422,7 @@ func (t *TraceSink) flushLocked(ctx context.Context) error {
 	for attempt := range 2 {
 		nextPart := t.part + 1
 		key := fmt.Sprintf("%s/%s-part-%06d.jsonl", t.keyPrefix, t.nonce, nextPart)
+		// No singleAttempt: the client may retry, because a 412 after a lost response is handled below.
 		_, err := t.client.PutObject(ctx, &awss3.PutObjectInput{
 			Bucket:        aws.String(t.bucket),
 			Key:           aws.String(key),
