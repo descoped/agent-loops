@@ -23,4 +23,4 @@ AWS_REGION=eu-west-1 \
 GOWORK=off go test -tags=integration -v -race ./...
 ```
 
-Optional environment variables: `AGENT_LOOPS_S3_TEST_ENDPOINT`, `AGENT_LOOPS_S3_TEST_PATH_STYLE=true`, `AGENT_LOOPS_S3_TEST_PREFIX`, `AGENT_LOOPS_S3_TEST_EXACT_PREFIX=true`, `AGENT_LOOPS_S3_TEST_REGION`, and `AGENT_LOOPS_S3_TEST_SKIP_KILLSWITCH_WRITE=true` (verifies a read-only Agent IAM role gets `AccessDenied` when writing `control/KILLSWITCH`). See [deploy/aws/README.md](../../deploy/aws/README.md) for IAM policies and container blueprints.
+Optional environment variables: `AGENT_LOOPS_S3_TEST_ENDPOINT`, `AGENT_LOOPS_S3_TEST_PATH_STYLE=true`, `AGENT_LOOPS_S3_TEST_PREFIX`, `AGENT_LOOPS_S3_TEST_EXACT_PREFIX=true`, `AGENT_LOOPS_S3_TEST_REGION`, and `AGENT_LOOPS_S3_TEST_SKIP_KILLSWITCH_WRITE=true` (verifies a read-only Agent IAM role gets `AccessDenied` when writing `control/KILLSWITCH`). See [deploy/aws/README.md](../../deploy/aws/README.md) for IAM policies, container blueprints and the live Lambda and Fargate checks with `cmd/smoke-worker`.

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `adapters/s3/cmd/smoke-worker`, a Lambda and one-shot container worker that tests claims, facts, traces, the kill switch and interruption on real S3 without an LLM, and a `TARGET_MODULE` build argument in the `deploy/aws` Dockerfiles for binaries with their own `go.mod`.
 - Optional pure-Go GCP ADC OAuth2 authentication adapter submodule (`adapters/gcpauth`: `golang.org/x/oauth2`, `CGO_ENABLED=0`) providing `ValidateTokenTTL` pre-flight guards and `NewRefreshingVertexProvider` (ref-counted, single-flight OAuth2 token rotation for Vertex AI `llmclient.Provider` preserving shared `ClientOptions` across unary and streaming calls while keeping only a SHA-256 token fingerprint), plus `deploy/gcp/` (`Dockerfile.cloudrun`, Cloud Run Jobs IAM/SIGTERM/GCS runbook) and `deploy/aws/` example templates (`ecs-task-definition.example.json`, `s3-lifecycle.example.json`).
 - Optional pure-Go Google Cloud Storage adapter submodule (`adapters/gcs`: `cloud.google.com/go/storage`, `CGO_ENABLED=0`) with full `adapters/s3` parity: conditional `Generation`-based CAS `StateStore` (`DoesNotExist` / `GenerationMatch`, mapping `412` and `404` on non-empty `Version` to `ErrVersionConflict`), fail-closed IAM-isolatable sentinel `KillSwitch`, sharded create-only `FactStore`, segmented preemption-safe `TraceSink`, offline loopback unit tests, and an opt-in live integration smoke suite (`//go:build integration`).
 - W3C Trace Context propagation (`RouterConfig.TraceContext` + `adapters/otel` `Instrumentation.TraceContext()` injecting active span `traceparent`/`tracestate` onto outgoing LLM HTTP attempts), per-profile private CA & mTLS options (`ProfileClientConfig.TrustAnchorsPEM` and `ClientIdentity`), and single-call typed `verify.DecisionVerifier` (`verify/decision.go` evaluating calibrated `llmclient.Decider` `yes_no`/`choice`/`score` rubrics with optional confidence floors, shared-budget token accounting, and `ImageBlock` `PartsState` support).
@@ -41,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moved host-only lifecycle helpers (`ClaimRun`, `ApprovalCheckpoint`, `HashArtifact`, `CheckResume`) into `lifecycle/` and declarative JSON turn scheduling (`LoopData`, `TurnSchedule`, `TurnRule`) into `schedule/`, exporting `Budget.Validate()` and reclaiming ~190 SLOC of root headroom while keeping the root module well under the 2,000-SLOC ceiling.
 
 ### Fixed
+- The example agent policy in `deploy/aws` allows listing `state/`, so that loading a missing state document is not refused as `AccessDenied`.
 - `adapters/s3` `TraceSink` goes on to the next segment when an earlier flush was committed but its response was lost, instead of failing every later flush with `412` (as `adapters/gcs` already does).
 - `NewRouterFromProviders` refuses a provider whose kind differs from its profile's kind.
 - `verify.DecisionVerifier` counts a turn against the budget also when the provider reports no usage.

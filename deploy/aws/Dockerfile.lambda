@@ -13,9 +13,12 @@ RUN go mod download
 COPY . .
 # BuildKit populates TARGETARCH from --platform; defaults to arm64 when unset.
 ARG TARGETARCH=arm64
+# TARGET_MODULE is the directory of the go.mod that holds TARGET_PKG, for example
+# adapters/s3 with TARGET_PKG=./cmd/smoke-worker.
+ARG TARGET_MODULE=.
 ARG TARGET_PKG=./examples/aws_worker
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -o /out/bootstrap "${TARGET_PKG}"
+    go build -C "${TARGET_MODULE}" -trimpath -ldflags="-s -w" -o /out/bootstrap "${TARGET_PKG}"
 
 FROM public.ecr.aws/lambda/provided:al2023
 COPY --from=builder /out/bootstrap ${LAMBDA_RUNTIME_DIR}/bootstrap
