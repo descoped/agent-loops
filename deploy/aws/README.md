@@ -80,7 +80,7 @@ GOWORK=off go test -tags=integration -v -race ./...
    - absent `control/KILLSWITCH` returns `Halted=false` (`404 NoSuchKey`, not `403 AccessDenied` — confirm on your AWS account before production rollout), and
    - `PutObject` on `control/KILLSWITCH` fails specifically with AWS error code `AccessDenied`.
 
-   If an absent object returns `403`, S3 did not match the `s3:prefix` condition for `GetObject`, and the kill switch stops every run. Then allow `s3:ListBucket` on the bucket without the condition (the agent can list key names in the whole bucket, so give it a bucket of its own) and run the check again.
+   If an absent object returns `403`, S3 did not match the `s3:prefix` condition for `GetObject`: the kill switch stops every run, and loading a missing `state/` document fails. Then allow `s3:ListBucket` on the bucket without the condition (the agent can list key names in the whole bucket, so give it a bucket of its own) and run the check again.
 
 ### Lambda and ECS Fargate with the smoke worker
 
