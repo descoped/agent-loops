@@ -169,6 +169,8 @@ func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (ou
 		TurnSelector: agentloops.StaticTurn("worker", 256),
 		KillSwitch:   w.killSwitch,
 		TraceSink:    sink,
+		// No MaxWallClock: this offline provider answers at once, and Lambda stops a run at the function timeout. Set one
+		// for a real provider on Fargate, which has no timeout.
 		Budget: agentloops.Budget{
 			MaxTurns:        2,
 			MaxOutputTokens: 256,

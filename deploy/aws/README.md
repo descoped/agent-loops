@@ -121,6 +121,7 @@ A completed run keeps its key for good: running it again gives `short_circuited`
 - **ECS Fargate Spot ($0 idle, zero NAT Gateway):**
   - Run tasks on demand via EventBridge Scheduler in a public subnet with `assignPublicIp=ENABLED` (avoids ~$32/mo NAT Gateway idle cost) and a restricted outbound-only security group.
   - Wire `awslambda.WithSignalInterrupt(context.Background())` so Fargate's `SIGTERM` (up to 120 s Spot warning) stops cleanly with `StopInterrupted` (exit code `6`) and flushes `TraceSink` + OTel exporters via `context.WithoutCancel(ctx)`.
+  - Fargate has no timeout of its own: a run that hangs in a model or tool call is billed until somebody stops the task. Set `Budget.MaxWallClock` to the longest time the run may take, and give the claim a longer ttl.
 - **AWS Lambda (`provided.al2023`, `arm64`, up to 30 min):**
   - Set the function timeout to the maximum of 1,800 s (5,400 s for asynchronous invocations on Lambda Managed Instances). Lambda bills the time a run takes, not its timeout. Limit a run with the loop's `Budget` instead.
   - Give `lifecycle.ClaimRun` a ttl longer than the function timeout. A shorter one lets a second run start while the first still works. (The smoke worker derives its ttl from the delay, which bounds its run.)
