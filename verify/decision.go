@@ -253,13 +253,18 @@ func (v *DecisionVerifier) Verify(ctx context.Context, artifact agentloops.Artif
 		return agentloops.Verdict{}, errors.New("decider returned nil response")
 	}
 
-	if sr.Tracker != nil && resp.Usage != nil {
-		in := resp.Usage.InputTokens
-		sr.Tracker.RecordTurn(&llmclient.TokenUsage{
-			InputTokens:  &in,
-			OutputTokens: resp.Usage.OutputTokens,
-			CachedTokens: resp.Usage.CachedInputTokens,
-		})
+	if sr.Tracker != nil {
+		// A decision is a turn even when the provider reports no usage.
+		var usage *llmclient.TokenUsage
+		if resp.Usage != nil {
+			in := resp.Usage.InputTokens
+			usage = &llmclient.TokenUsage{
+				InputTokens:  &in,
+				OutputTokens: resp.Usage.OutputTokens,
+				CachedTokens: resp.Usage.CachedInputTokens,
+			}
+		}
+		sr.Tracker.RecordTurn(usage)
 	}
 
 	var issues []agentloops.Issue

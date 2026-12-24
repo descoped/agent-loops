@@ -1310,3 +1310,15 @@ func TestRouterTraceContextAndPrivateCAWiring(t *testing.T) {
 		t.Fatalf("wire trace headers = (%q, %q), want (%q, %q)", tp, ts, wantTP, wantTS)
 	}
 }
+
+func TestNewRouterFromProvidersRefusesProviderOfAnotherKind(t *testing.T) {
+	prof := mustProfile(t, llmclient.ProviderProfileParams{ID: "ant", Kind: llmclient.ProviderKindAnthropic})
+	_, err := agentloops.NewRouterFromProviders(agentloops.RouterConfig{
+		Profiles: []*llmclient.ProviderProfile{prof},
+		Catalog:  []llmclient.ModelSpec{{Provider: "anthropic", ID: "m-ant", ContextWindow: 64000, MaxOutput: 2048}},
+		Roles:    map[string]agentloops.RoleConfig{"worker": {Target: "m-ant"}},
+	}, map[string]llmclient.Provider{"ant": newStubProvider("oai", llmclient.ProviderKindOpenAI)}, nil, "r")
+	if err == nil || !strings.Contains(err.Error(), "of kind") {
+		t.Fatalf("expected a provider kind mismatch error, got %v", err)
+	}
+}

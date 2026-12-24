@@ -380,3 +380,28 @@ func TestDecisionVerifierPassFailRefusalConfidenceAndMedia(t *testing.T) {
 		t.Fatal("expected error when forwarding non-image DocumentBlock to DecisionVerifier")
 	}
 }
+
+func TestDecisionVerifierCountsTurnWithoutUsage(t *testing.T) {
+	dec := &stubDecider{
+		caps: fullDecisionCaps(),
+		resp: &llmclient.DecisionResponse{Answers: []llmclient.Answer{llmclient.YesNoAnswer{ID: "ok", Probability: f64Ptr(0.9)}}},
+	}
+	dv, err := verify.NewDecisionVerifier(verify.DecisionVerifierConfig{
+		Decider: dec, Model: "m",
+		Rules: []verify.DecisionRule{{Question: llmclient.YesNoQuestion{ID: "ok", Instructions: "Is it right?"}, ExpectYes: true}},
+	})
+	if err != nil {
+		t.Fatalf("NewDecisionVerifier: %v", err)
+	}
+	tracker := agentloops.NewBudgetTracker(agentloops.Budget{MaxTurns: 1})
+	ctx := agentloops.WithSharedRun(context.Background(), agentloops.SharedRun{Tracker: tracker, RunID: "r"})
+	if _, err := dv.Verify(ctx, agentloops.Artifact{Content: "a"}, nil); err != nil {
+		t.Fatalf("first Verify: %v", err)
+	}
+	if got := tracker.Usage().Turns; got != 1 {
+		t.Fatalf("expected 1 recorded turn, got %d", got)
+	}
+	if _, err := dv.Verify(ctx, agentloops.Artifact{Content: "a"}, nil); !errors.Is(err, agentloops.ErrCheckerBudgetExhausted) || len(dec.reqs) != 1 {
+		t.Fatalf("expected the second decision to be refused by MaxTurns, got err=%v calls=%d", err, len(dec.reqs))
+	}
+}

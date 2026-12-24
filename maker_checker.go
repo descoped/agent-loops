@@ -83,7 +83,7 @@ func RunVerified(ctx context.Context, cfg VerifiedConfig, req RunRequest) (res R
 				})
 			}
 			makerRes := RunLoop(sharedCtx(revCtx, false, rev), makerCfg, makerReq)
-			res.Artifact, res.Messages, res.ProviderKind, res.ProfileID = makerRes.Artifact, makerRes.Messages, makerRes.ProviderKind, makerRes.ProfileID
+			res.Artifact, res.Messages, res.ProviderKind, res.ProfileID, res.ContainerID = makerRes.Artifact, makerRes.Messages, makerRes.ProviderKind, makerRes.ProfileID, makerRes.ContainerID
 			if makerRes.StopReason != StopCompleted {
 				stopWith(makerRes.StopReason, makerRes.Err)
 				return
