@@ -92,6 +92,8 @@ type Config struct {
 	// Location is the validated GCP region or "global" passed to NewGCPADCCredential.
 	Location string
 	// TokenSource supplies OAuth2 access tokens (e.g., from DefaultTokenSource).
+	// Note: oauth2.TokenSource.Token() does not take a context; bound its
+	// underlying HTTP transport timeout if metadata-server stalls must time out.
 	TokenSource oauth2.TokenSource
 	// ClientOptions are forwarded verbatim to every rotated llmclient.Provider
 	// so shared Limiter, RetryPolicy, Observer, TraceContext, and TLS settings
@@ -100,6 +102,8 @@ type Config struct {
 	ClientOptions llmclient.ClientOptions
 	// RefreshLead rotates the underlying provider this duration before token
 	// Expiry. Zero uses DefaultRefreshLead (3m); negative values are rejected.
+	// Tokens with a zero Expiry are never scheduled for refresh (unlike
+	// ValidateTokenTTL, which rejects unset expiry).
 	RefreshLead time.Duration
 	// Now overrides time.Now for deterministic expiry tests.
 	Now func() time.Time
@@ -229,7 +233,8 @@ func (p *RefreshingProvider) ListModels(ctx context.Context) ([]llmclient.ModelI
 }
 
 // Close marks the provider closed and immediately closes the active underlying
-// Vertex provider so its secret bytes are wiped.
+// Vertex provider so its secret bytes are wiped (matching llmclient.Provider.Close
+// semantics; unlike rotation, Close does not wait for in-flight calls to drain).
 func (p *RefreshingProvider) Close() error {
 	p.mu.Lock()
 	if p.closed {
@@ -299,6 +304,10 @@ func (p *RefreshingProvider) acquireLease(ctx context.Context) (*providerLease, 
 
 	// Single-flight refresh under write lock.
 	p.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		p.mu.Unlock()
+		return nil, llmclient.NewCancelledError()
+	}
 	if p.closed {
 		p.mu.Unlock()
 		return nil, ErrClosed
@@ -401,11 +410,33 @@ func (c *refreshingChat) DispatchStream(ctx context.Context, req llmclient.LlmRe
 	if err != nil {
 		return nil, err
 	}
-	defer lease.release()
-
 	chat, ok := lease.provider.Chat()
 	if !ok {
+		lease.release()
 		return nil, errors.New("gcpauth: active Vertex provider lacks Chat capability")
 	}
-	return chat.DispatchStream(ctx, req)
+	inner, err := chat.DispatchStream(ctx, req)
+	if err != nil {
+		lease.release()
+		return nil, err
+	}
+	// Hold the ref-counted lease until the stream is drained or closed so a
+	// concurrent token rotation cannot close the retired provider mid-stream.
+	return llmclient.NewChunkStream(ctx, func(yield func(llmclient.StreamingChunk, error) bool) {
+		defer lease.release()
+		defer func() { _ = inner.Close() }()
+		for {
+			chunk, ok, nextErr := inner.Next()
+			if nextErr != nil {
+				yield(nil, nextErr)
+				return
+			}
+			if !ok {
+				return
+			}
+			if !yield(chunk, nil) {
+				return
+			}
+		}
+	}), nil
 }

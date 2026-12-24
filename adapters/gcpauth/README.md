@@ -50,6 +50,7 @@ router, err := agentloops.NewRouterFromProviders(
 
 ## Security & Lifecycle Guarantees
 
-- **Zero raw secret retention:** `RefreshingProvider` hands each OAuth2 access token to `llmclient.NewGCPADCCredential`, builds the underlying `GeminiProvider`, and immediately closes the temporary credential while retaining only a SHA-256 fingerprint for change detection.
-- **Ref-counted graceful rotation:** Concurrent callers share a single-flight refresh; in-flight `Dispatch`/`ListModels` calls finish cleanly on their acquired lease before the retired `GeminiProvider` is closed and its secret bytes are zeroed.
+- **Minimal secret handling:** `RefreshingProvider` hands each OAuth2 access token to `llmclient.NewGCPADCCredential`, builds the underlying `GeminiProvider`, and immediately closes the temporary credential while retaining only a SHA-256 fingerprint for change detection (note that the underlying `oauth2.TokenSource` and Go string runtime may still hold token strings in memory).
+- **Ref-counted graceful rotation:** Concurrent callers share a single-flight refresh; in-flight unary (`Dispatch`, `ListModels`) and streaming (`DispatchStream`) calls hold their lease until completion or stream close before the retired `GeminiProvider` is closed and its secret bytes are zeroed.
+- **Immediate `Close()`:** Calling `RefreshingProvider.Close()` immediately closes the active underlying provider to wipe secret bytes (matching `llmclient.Provider.Close()` semantics rather than draining in-flight calls); call `Close()` after all callers have finished.
 - **Redacted formatting:** `String()`, `GoString()`, `Format()`, and `LogValue()` emit only profile/project/location metadata; `MarshalJSON()` and `MarshalText()` always fail.

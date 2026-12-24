@@ -466,3 +466,127 @@ func TestRefreshingProviderSameTokenReuseAndCancelledContext(t *testing.T) {
 		t.Fatalf("cancelled Dispatch err = %v, want ErrKindCancelled", err)
 	}
 }
+
+func TestRefreshingProviderInFlightStreamAcrossRotation(t *testing.T) {
+	streamFirstChunkSent := make(chan struct{})
+	releaseStreamTail := make(chan struct{})
+	var firstOnce, releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseStreamTail) }) }
+	t.Cleanup(release)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.RawQuery, "alt=sse") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			_, _ = w.Write([]byte("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"part-1-\"}]}}]}\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			firstOnce.Do(func() { close(streamFirstChunkSent) })
+			<-releaseStreamTail
+			_, _ = w.Write([]byte("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"part-2\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":3,\"candidatesTokenCount\":4}}\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"rotated-ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	base := srv.URL
+	profile, err := llmclient.NewProviderProfile(llmclient.ProviderProfileParams{
+		ID:      "vertex-stream-test",
+		Kind:    llmclient.ProviderKindGemini,
+		BaseURL: &base,
+	})
+	if err != nil {
+		t.Fatalf("NewProviderProfile: %v", err)
+	}
+
+	var nowMu sync.Mutex
+	currentTime := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return currentTime
+	}
+
+	ts := &stubTokenSource{tokens: []*oauth2.Token{
+		{AccessToken: "stream-tok-1", Expiry: currentTime.Add(5 * time.Minute)},
+		{AccessToken: "stream-tok-2", Expiry: currentTime.Add(65 * time.Minute)},
+	}}
+	prov, err := NewRefreshingVertexProvider(Config{
+		Profile:     profile,
+		Project:     "demo-project",
+		Location:    "europe-west1",
+		TokenSource: ts,
+		RefreshLead: 2 * time.Minute,
+		Now:         now,
+	})
+	if err != nil {
+		t.Fatalf("NewRefreshingVertexProvider: %v", err)
+	}
+	defer func() { _ = prov.Close() }()
+
+	chat, _ := prov.Chat()
+	req := llmclient.LlmRequest{
+		Model:     "gemini-2.5-flash",
+		MaxTokens: 16,
+		Messages:  []llmclient.Message{{Role: llmclient.RoleUser, Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "hi"}}}},
+	}
+
+	// Open a stream on stream-tok-1 and read the first chunk.
+	stream, err := chat.DispatchStream(context.Background(), req)
+	if err != nil {
+		t.Fatalf("DispatchStream: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+	<-streamFirstChunkSent
+
+	// Remember the initial lease so we can assert it stays active until the stream finishes.
+	prov.mu.RLock()
+	lease1 := prov.current
+	prov.mu.RUnlock()
+	if lease1.active.Load() != 1 {
+		t.Fatalf("expected active lease count 1 while stream is open, got %d", lease1.active.Load())
+	}
+
+	// Trigger token rotation while stream-tok-1 is still open.
+	nowMu.Lock()
+	currentTime = currentTime.Add(4 * time.Minute)
+	nowMu.Unlock()
+
+	if _, err := chat.Dispatch(context.Background(), req); err != nil {
+		t.Fatalf("unary Dispatch triggering rotation: %v", err)
+	}
+	if !lease1.retired.Load() {
+		t.Fatal("expected lease1 to be marked retired after rotation")
+	}
+	if lease1.active.Load() != 1 {
+		t.Fatalf("expected retired lease1 to remain held by open stream (active=1), got %d", lease1.active.Load())
+	}
+
+	// Allow the stream tail to arrive and verify all chunks read cleanly to EOF.
+	release()
+	var text strings.Builder
+	for {
+		chunk, ok, err := stream.Next()
+		if err != nil {
+			t.Fatalf("stream.Next during rotation: %v", err)
+		}
+		if !ok {
+			break
+		}
+		if td, ok := chunk.(llmclient.TextDeltaChunk); ok {
+			text.WriteString(td.Text)
+		}
+	}
+	if got := text.String(); got != "part-1-part-2" {
+		t.Fatalf("stream text = %q, want %q", got, "part-1-part-2")
+	}
+	if lease1.active.Load() != 0 {
+		t.Fatalf("expected retired lease1 active count 0 after stream drained, got %d", lease1.active.Load())
+	}
+}
