@@ -130,6 +130,10 @@ func buildConfig(opts []Option) (config, error) {
 	return c, nil
 }
 
+// singleAttempt turns off SDK retries for one create-only or compare-and-swap write, whatever the client's own setting:
+// a retry after a lost response would report the caller's own successful write as a conflict.
+func singleAttempt(o *awss3.Options) { o.RetryMaxAttempts = 1 }
+
 func validateBase(client Client, bucket string) (string, error) {
 	if client == nil {
 		return "", errors.New("s3 client must not be nil")
@@ -247,7 +251,7 @@ func (s *StateStore) Save(ctx context.Context, doc agentloops.Document) (string,
 	} else {
 		in.IfMatch = aws.String(doc.Version)
 	}
-	out, err := s.client.PutObject(ctx, in)
+	out, err := s.client.PutObject(ctx, in, singleAttempt)
 	if err != nil {
 		if isCASConflict(err, doc.Version != "") {
 			return "", agentloops.ErrVersionConflict
@@ -496,7 +500,7 @@ func (f *FactStore) Append(ctx context.Context, facts ...agentloops.Fact) error 
 		ContentLength: aws.Int64(int64(len(payload))),
 		ContentType:   aws.String("application/x-ndjson"),
 		IfNoneMatch:   aws.String("*"),
-	}); err != nil {
+	}, singleAttempt); err != nil {
 		return fmt.Errorf("s3 append fact shard %q: %w", key, err)
 	}
 	return nil

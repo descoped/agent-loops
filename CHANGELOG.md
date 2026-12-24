@@ -43,7 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moved host-only lifecycle helpers (`ClaimRun`, `ApprovalCheckpoint`, `HashArtifact`, `CheckResume`) into `lifecycle/` and declarative JSON turn scheduling (`LoopData`, `TurnSchedule`, `TurnRule`) into `schedule/`, exporting `Budget.Validate()` and reclaiming ~190 SLOC of root headroom while keeping the root module well under the 2,000-SLOC ceiling.
 
 ### Fixed
-- The example agent policy in `deploy/aws` lists `state/` in its `s3:prefix` condition, like the other prefixes. Whether S3 applies the condition to a missing object is still to be confirmed on AWS (see the guide).
+- `adapters/s3`: `StateStore.Save` and `FactStore.Append` make one attempt whatever the client's retry setting, so the client can keep its default retries and one failed read no longer halts a run through the kill switch. The smoke worker does not reuse connections that were idle for more than 5 seconds: after a pause, a Lambda function could fail with `EOF` on a connection that S3 had closed.
+- The example agent policy in `deploy/aws` lists `state/` in its `s3:prefix` condition, like the other prefixes. S3 evaluates the condition for `GetObject`, so a missing object under a listed prefix gives `404` (confirmed on AWS).
 - `adapters/s3` `TraceSink` goes on to the next segment when an earlier flush was committed but its response was lost, instead of failing every later flush with `412` (as `adapters/gcs` already does).
 - `NewRouterFromProviders` refuses a provider whose kind differs from its profile's kind.
 - `verify.DecisionVerifier` counts a turn against the budget also when the provider reports no usage.

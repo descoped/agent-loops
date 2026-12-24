@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 	agentloops "github.com/descoped/agent-loops"
@@ -118,5 +119,18 @@ func TestRunKeyIsRequired(t *testing.T) {
 	_, w := newTestWorker(t)
 	if _, err := w.handle(context.Background(), "run-1", event{}); err == nil {
 		t.Fatal("expected an error without run_key")
+	}
+}
+
+func TestIdleConnectionsAreNotReused(t *testing.T) {
+	t.Setenv("AGENT_LOOPS_S3_BUCKET", "b")
+	t.Setenv("AWS_REGION", "us-east-1")
+	w, err := newWorkerFromEnv(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc, ok := w.client.(*awss3.Client).Options().HTTPClient.(*awshttp.BuildableClient)
+	if !ok || hc.GetTransport().IdleConnTimeout != idleConnTimeout {
+		t.Fatalf("the S3 client does not limit idle connections to %s", idleConnTimeout)
 	}
 }
