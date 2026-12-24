@@ -76,6 +76,13 @@ func (s *fakeGCSServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Bucket metadata: GET /storage/v1/b/{bucket}
+	if r.Method == http.MethodGet && r.URL.Path == "/storage/v1/b/"+s.bucket {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"kind":"storage#bucket","id":%q,"name":%q}`, s.bucket, s.bucket)
+		return
+	}
+
 	// List: GET /storage/v1/b/{bucket}/o?prefix=...
 	listPrefix := "/storage/v1/b/" + s.bucket + "/o"
 	if r.Method == http.MethodGet && r.URL.Path == listPrefix {
@@ -371,6 +378,16 @@ func TestKillSwitchFailClosedSemantics(t *testing.T) {
 	if err == nil || !st.Halted {
 		t.Fatalf("500 kill switch = (%+v, %v), want Halted=true with error", st, err)
 	}
+
+	// Missing or misnamed bucket -> fail closed as halted with error (never report running).
+	badKS, err := NewKillSwitch(client, "nonexistent-bucket", "", WithPrefix("prod"))
+	if err != nil {
+		t.Fatalf("NewKillSwitch(nonexistent-bucket): %v", err)
+	}
+	st, err = badKS.Check(ctx)
+	if err == nil || !st.Halted {
+		t.Fatalf("missing-bucket kill switch = (%+v, %v), want Halted=true with error", st, err)
+	}
 }
 
 func TestFactStoreAndTraceSink(t *testing.T) {
@@ -459,5 +476,32 @@ func TestFactStoreAndTraceSink(t *testing.T) {
 	srv.mu.Unlock()
 	if segCount != 3 || evCount != 4 {
 		t.Fatalf("trace segments=%d events=%d, want 3 and 4", segCount, evCount)
+	}
+
+	// TraceSink recovers when a previous flush committed part 1 before a lost response
+	// (causing 412 on part 1): it advances to part 2 instead of wedging permanently.
+	sink3, err := NewTraceSink(client, "test-bucket", "run-lost-resp", WithPrefix("prod"), WithClock(func() time.Time { return fixedTime }))
+	if err != nil {
+		t.Fatalf("NewTraceSink(3): %v", err)
+	}
+	// Pre-populate part 1 as if a prior flush succeeded server-side before response loss.
+	part1Key := fmt.Sprintf("%s/%s-part-%06d.jsonl", sink3.keyPrefix, sink3.nonce, 1)
+	srv.mu.Lock()
+	srv.nextGen++
+	srv.objects[part1Key] = fakeGCSObject{data: []byte("{\"kind\":\"turn_end\"}\n"), generation: srv.nextGen}
+	srv.mu.Unlock()
+
+	if err := sink3.Emit(ctx, agentloops.TraceEvent{RunID: "run-lost-resp", TurnIndex: 0, Kind: agentloops.TraceTurnEnd, Timestamp: fixedTime}); err != nil {
+		t.Fatalf("sink3.Emit: %v", err)
+	}
+	if err := sink3.Close(ctx); err != nil {
+		t.Fatalf("sink3.Close should advance past 412 on part 1, got %v", err)
+	}
+	part2Key := fmt.Sprintf("%s/%s-part-%06d.jsonl", sink3.keyPrefix, sink3.nonce, 2)
+	srv.mu.Lock()
+	_, hasPart2 := srv.objects[part2Key]
+	srv.mu.Unlock()
+	if !hasPart2 {
+		t.Fatalf("expected trace segment %q to be written after advancing past 412", part2Key)
 	}
 }

@@ -281,11 +281,14 @@ func isPreconditionConflict(err error, hadVersion bool) bool {
 // KillSwitch implements agentloops.KillSwitch by polling a single GCS sentinel object.
 //
 // Grant the agent service account storage.objects.get ONLY on the sentinel object
-// (never storage.objects.create or storage.objects.delete) so the loop cannot
-// rewrite or clear its own kill switch. Only storage.ErrObjectNotExist counts as
-// running; every other error (403, missing bucket, 5xx, timeout) fails closed.
+// (never storage.objects.create or storage.objects.delete) plus storage.buckets.get
+// on the bucket so the loop cannot rewrite or clear its own kill switch while
+// missing or misnamed buckets still fail closed. Only an absent sentinel object in
+// a verified bucket counts as running; every other error (missing bucket, 403, 5xx,
+// timeout) fails closed.
 type KillSwitch struct {
 	bucket       *storage.BucketHandle
+	bucketName   string
 	key          string
 	checkTimeout time.Duration
 }
@@ -307,13 +310,15 @@ func NewKillSwitch(client *storage.Client, bucket, key string, opts ...Option) (
 	}
 	return &KillSwitch{
 		bucket:       bh,
+		bucketName:   strings.TrimSpace(bucket),
 		key:          joinPrefix(cfg.prefix, key),
 		checkTimeout: cfg.checkTimeout,
 	}, nil
 }
 
-// Check reads the sentinel object. storage.ErrObjectNotExist means running;
-// 200 OK means halted; any other error fails closed as halted.
+// Check reads the sentinel object. Only an absent sentinel object in an existing
+// bucket means running; 200 OK means halted; any other error (including a missing
+// or inaccessible bucket) fails closed as halted.
 func (k *KillSwitch) Check(ctx context.Context) (agentloops.KillStatus, error) {
 	if err := ctx.Err(); err != nil {
 		return agentloops.KillStatus{Halted: true, Reason: "kill switch context cancelled"}, err
@@ -324,6 +329,12 @@ func (k *KillSwitch) Check(ctx context.Context) (agentloops.KillStatus, error) {
 	r, err := k.bucket.Object(k.key).NewReader(checkCtx)
 	if err != nil {
 		if errors.Is(err, storage.ErrObjectNotExist) {
+			// cloud.google.com/go/storage maps every 404 (including a missing or
+			// misnamed bucket) to ErrObjectNotExist. Confirm the bucket exists
+			// before reporting Halted=false so misconfiguration fails closed.
+			if _, berr := k.bucket.Attrs(checkCtx); berr != nil {
+				return agentloops.KillStatus{Halted: true, Reason: "kill switch bucket check failed"}, fmt.Errorf("gcs kill switch bucket %q: %w", k.bucketName, berr)
+			}
 			return agentloops.KillStatus{Halted: false}, nil
 		}
 		return agentloops.KillStatus{Halted: true, Reason: "kill switch check failed"}, fmt.Errorf("gcs kill switch %q: %w", k.key, err)
@@ -428,24 +439,37 @@ func (t *TraceSink) Close(ctx context.Context) error {
 }
 
 func (t *TraceSink) flushLocked(ctx context.Context) error {
-	nextPart := t.part + 1
-	key := fmt.Sprintf("%s/%s-part-%06d.jsonl", t.keyPrefix, t.nonce, nextPart)
 	payload := bytes.Clone(t.buf.Bytes())
+	for attempt := range 2 {
+		nextPart := t.part + 1
+		key := fmt.Sprintf("%s/%s-part-%06d.jsonl", t.keyPrefix, t.nonce, nextPart)
 
-	w := t.bucket.Object(key).If(storage.Conditions{DoesNotExist: true}).NewWriter(ctx)
-	w.ChunkSize = 0
-	w.ContentType = "application/x-ndjson"
-	if _, err := w.Write(payload); err != nil {
-		_ = w.Close()
-		return fmt.Errorf("gcs write trace segment %q: %w", key, err)
+		w := t.bucket.Object(key).If(storage.Conditions{DoesNotExist: true}).NewWriter(ctx)
+		w.ChunkSize = 0
+		w.ContentType = "application/x-ndjson"
+		if _, err := w.Write(payload); err != nil {
+			_ = w.Close()
+			if attempt == 0 && isPreconditionConflict(err, false) {
+				t.part = nextPart
+				continue
+			}
+			return fmt.Errorf("gcs write trace segment %q: %w", key, err)
+		}
+		if err := w.Close(); err != nil {
+			if attempt == 0 && isPreconditionConflict(err, false) {
+				// Previous flush committed on GCS before its response was lost;
+				// advance past the committed part number so future flushes proceed.
+				t.part = nextPart
+				continue
+			}
+			return fmt.Errorf("gcs flush trace segment %q: %w", key, err)
+		}
+		t.part = nextPart
+		t.buf.Reset()
+		t.events = 0
+		return nil
 	}
-	if err := w.Close(); err != nil {
-		return fmt.Errorf("gcs flush trace segment %q: %w", key, err)
-	}
-	t.part = nextPart
-	t.buf.Reset()
-	t.events = 0
-	return nil
+	return fmt.Errorf("gcs flush trace segment %q: repeated precondition conflict", t.keyPrefix)
 }
 
 // FactStore implements agentloops.FactStore using sharded create-only JSONL objects
