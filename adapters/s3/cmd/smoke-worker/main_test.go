@@ -87,7 +87,7 @@ func TestCompletedRunWritesToS3AndDuplicateShortCircuits(t *testing.T) {
 		}
 	}
 	dup, err := w.handle(context.Background(), "run-2", event{RunKey: "key-1"})
-	if err != nil || dup.StopReason != agentloops.StopShortCircuited || dup.Tokens != 0 {
+	if err != nil || dup.StopReason != agentloops.StopShortCircuited || dup.Tokens != 0 || !strings.Contains(dup.Detail, "completed") {
 		t.Fatalf("duplicate = %+v, err=%v", dup, err)
 	}
 }
@@ -98,6 +98,11 @@ func TestKillSwitchStopsRun(t *testing.T) {
 	out, err := w.handle(context.Background(), "run-1", event{RunKey: "key-1"})
 	if err != nil || out.StopReason != agentloops.StopKillSwitched || out.Tokens != 0 {
 		t.Fatalf("run = %+v, err=%v", out, err)
+	}
+	delete(m.objs, "smoke/control/KILLSWITCH")
+	out, err = w.handle(context.Background(), "run-2", event{RunKey: "key-1"})
+	if err != nil || out.StopReason != agentloops.StopCompleted {
+		t.Fatalf("retry after the switch was cleared = %+v, err=%v", out, err)
 	}
 }
 
@@ -112,6 +117,10 @@ func TestInterruptDuringDelayFlushesTrace(t *testing.T) {
 	}
 	if m.count("smoke/traces/") != 1 {
 		t.Fatal("expected the trace to be flushed after the interrupt")
+	}
+	out, err = w.handle(context.Background(), "run-2", event{RunKey: "key-1"})
+	if err != nil || out.StopReason != agentloops.StopCompleted {
+		t.Fatalf("retry of the interrupted run = %+v, err=%v", out, err)
 	}
 }
 

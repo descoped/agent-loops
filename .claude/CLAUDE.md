@@ -18,7 +18,7 @@ Domain workflows (what a loop is for) live in the host programs that import it, 
 ```text
 *.go                    # package agentloops: types, ports, prompts, config, guards, typed tools,
                         #   Router, RunLoop, RunVerified (Maker ≠ Checker)
-lifecycle/              # host side: ClaimRun, ApprovalCheckpoint, HashArtifact, CheckResume
+lifecycle/              # host side: ClaimRun, CompleteRun, ReleaseRun, ApprovalCheckpoint, HashArtifact, CheckResume
 schedule/               # JSON TurnSchedule (a TurnSelector) and LoopData
 health/                 # opt-in ReconcileRouter: catalog against the provider's live model list
 store/                  # memory stores, filesystem CAS StateStore, JSONL FactStore and TraceSink, FileKillSwitch

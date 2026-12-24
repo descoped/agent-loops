@@ -123,7 +123,7 @@ func (w *worker) close() error {
 	return w.router.Close()
 }
 
-func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (workerOutput, error) {
+func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (out workerOutput, err error) {
 	if ev.RunKey == "" {
 		ev.RunKey = "scheduled-" + time.Now().UTC().Format("2006-01-02")
 	}
@@ -132,10 +132,8 @@ func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (wo
 	}
 
 	// Idempotent CAS run claim prevents duplicate triggers from burning tokens.
-	// Note: ClaimRun holds a TTL-bounded lease; choose TTL carefully if failed or
-	// interrupted runs should be retried quickly (or pair with a separate
-	// completion marker in StateStore for production workflows).
-	_, err := lifecycle.ClaimRun(ctx, w.stateStore, ev.RunKey, runID, 10*time.Minute, nil)
+	// A completed run keeps its key for good; any other ending releases it for a retry.
+	claim, err := lifecycle.ClaimRun(ctx, w.stateStore, ev.RunKey, runID, 10*time.Minute, nil)
 	if errors.Is(err, lifecycle.ErrClaimed) {
 		return workerOutput{RunKey: ev.RunKey, StopReason: agentloops.StopShortCircuited}, nil
 	}
@@ -145,6 +143,15 @@ func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (wo
 		}
 		return workerOutput{}, fmt.Errorf("claim run: %w", err)
 	}
+	defer func() {
+		end := lifecycle.ReleaseRun
+		if err == nil && out.StopReason == agentloops.StopCompleted {
+			end = lifecycle.CompleteRun
+		}
+		if endErr := end(ctx, w.stateStore, claim); endErr != nil {
+			out, err = workerOutput{}, errors.Join(err, endErr)
+		}
+	}()
 
 	sink := store.NewMemoryTraceSink()
 	defer func() {

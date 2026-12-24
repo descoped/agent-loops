@@ -290,7 +290,7 @@ func printStreamChunk(w io.Writer) func(context.Context, string, int, llmclient.
 	}
 }
 
-func runMaintenance(ctx context.Context, opts maintenanceOptions) (maintenanceOutcome, func(context.Context) error, error) {
+func runMaintenance(ctx context.Context, opts maintenanceOptions) (out maintenanceOutcome, cleanup func(context.Context) error, err error) {
 	noopCleanup := func(context.Context) error { return nil }
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -300,7 +300,8 @@ func runMaintenance(ctx context.Context, opts maintenanceOptions) (maintenanceOu
 	if err != nil {
 		return maintenanceOutcome{}, noopCleanup, fmt.Errorf("state store: %w", err)
 	}
-	if _, err := lifecycle.ClaimRun(ctx, stateStore, opts.IdempotencyKey, opts.RunID, time.Hour, opts.Now); err != nil {
+	claim, err := lifecycle.ClaimRun(ctx, stateStore, opts.IdempotencyKey, opts.RunID, time.Hour, opts.Now)
+	if err != nil {
 		if errors.Is(err, lifecycle.ErrClaimed) {
 			return maintenanceOutcome{
 				Result: agentloops.RunResult{RunID: opts.RunID, StopReason: agentloops.StopShortCircuited},
@@ -308,6 +309,14 @@ func runMaintenance(ctx context.Context, opts maintenanceOptions) (maintenanceOu
 		}
 		return maintenanceOutcome{}, noopCleanup, fmt.Errorf("claim run: %w", err)
 	}
+	defer func() {
+		// The saved draft is this run's result; approval happens outside it. A failed run releases its key for a retry.
+		end := lifecycle.CompleteRun
+		if err != nil {
+			end = lifecycle.ReleaseRun
+		}
+		err = errors.Join(err, end(ctx, stateStore, claim))
+	}()
 
 	if err := gittools.CreateWorktree(ctx, opts.RepoDir, opts.WorktreeDir, opts.Branch); err != nil {
 		return maintenanceOutcome{}, noopCleanup, fmt.Errorf("create worktree: %w", err)

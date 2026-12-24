@@ -61,9 +61,10 @@ type Invocation struct {
 }
 
 // Handler processes one Lambda invocation and returns a JSON response payload.
-// Returned error messages are sent to the Lambda Runtime API /error endpoint
-// (and CloudWatch/invokers), so handlers are responsible for scrubbing any
-// sensitive values from returned errors.
+// Returned error messages are sent to the Lambda Runtime API /error endpoint,
+// which passes them to the invoker, so handlers are responsible for scrubbing any
+// sensitive values from returned errors. They do not appear in CloudWatch Logs:
+// a handler that may be invoked asynchronously must log its own failures.
 type Handler func(ctx context.Context, inv Invocation) ([]byte, error)
 
 // Option configures Run and ReportInitError.
