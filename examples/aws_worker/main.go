@@ -134,7 +134,8 @@ func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (ou
 
 	// Idempotent CAS run claim prevents duplicate triggers from burning tokens.
 	// A completed run keeps its key for good; any other ending releases it for a retry.
-	// The claim outlives the longest Lambda run (30 minutes), so no second run can start while this one works.
+	// The ttl must exceed the function timeout, so that no second run can start while this one works. The maximum is
+	// 30 minutes on demand and 90 for asynchronous calls on Lambda Managed Instances, which need a longer ttl.
 	claim, err := lifecycle.ClaimRun(ctx, w.stateStore, ev.RunKey, runID, 35*time.Minute, nil)
 	if errors.Is(err, lifecycle.ErrClaimed) {
 		return workerOutput{RunKey: ev.RunKey, StopReason: agentloops.StopShortCircuited, Detail: err.Error()}, nil

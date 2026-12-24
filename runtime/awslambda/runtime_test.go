@@ -46,9 +46,9 @@ func TestRunSuccessErrorAndDeadlineInterrupt(t *testing.T) {
 				w.Header().Set(hdrDeadlineMs, strconv.FormatInt(time.Now().Add(30*time.Second).UnixMilli(), 10))
 				_, _ = w.Write([]byte(`{"task":"fail"}`))
 			case 3:
-				// Deadline is within shutdown margin -> ctx must cancel immediately with ErrInterrupted.
+				// 2 s deadline and 1 s margin: the handler is interrupted after about 1 s.
 				w.Header().Set(hdrRequestID, "req-deadline-3")
-				w.Header().Set(hdrDeadlineMs, strconv.FormatInt(time.Now().Add(5200*time.Millisecond).UnixMilli(), 10))
+				w.Header().Set(hdrDeadlineMs, strconv.FormatInt(time.Now().Add(2*time.Second).UnixMilli(), 10))
 				_, _ = w.Write([]byte(`{"task":"tight-deadline"}`))
 			default:
 				http.Error(w, "no more events", http.StatusInternalServerError)
@@ -88,7 +88,7 @@ func TestRunSuccessErrorAndDeadlineInterrupt(t *testing.T) {
 		default:
 			return nil, errors.New("unexpected request")
 		}
-	}, WithAPI(apiAddr), WithShutdownMargin(5*time.Second), WithMaxInvocations(3))
+	}, WithAPI(apiAddr), WithShutdownMargin(time.Second), WithMaxInvocations(3))
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
