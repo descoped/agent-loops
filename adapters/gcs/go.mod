@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	cloud.google.com/go/storage v1.72.0
-	github.com/descoped/agent-loops v0.0.0
+	github.com/descoped/agent-loops v0.0.0-20261224211437-f26f3d68f22c
 	google.golang.org/api v0.319.0
 )
 
