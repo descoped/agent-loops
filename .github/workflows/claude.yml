@@ -24,6 +24,9 @@ on:
       - '.claude/**'
       - '.github/workflows/claude.yml'
       - '.gitignore'
+      - 'docs/**'
+      - 'site/**'
+      - '.github/workflows/pages.yml'
   issues:
     types: [opened, assigned]
   pull_request_review:
