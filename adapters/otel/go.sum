@@ -1,7 +1,7 @@
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
 github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
-github.com/descoped/llm-client/go v0.4.0 h1:dykLGEIgcR25rHGpkksE5aADW8d2oTV8VDtWnI72laY=
-github.com/descoped/llm-client/go v0.4.0/go.mod h1:gaj7xR+LP5yPPfLbZ4nCm8de5zbYV1SkOl3cU4zPD0I=
+github.com/descoped/llm-client/go v0.4.1 h1:tnd3v9LteUogIWVpRVvd/F7IW9waaRCN6aGCOv5kGQ0=
+github.com/descoped/llm-client/go v0.4.1/go.mod h1:gaj7xR+LP5yPPfLbZ4nCm8de5zbYV1SkOl3cU4zPD0I=
 github.com/descoped/llm-client/otel/go v0.4.0 h1:SuGWtou1mFJmWowyhJecsF0myG5cpuPdr2GiSHcTXyw=
 github.com/descoped/llm-client/otel/go v0.4.0/go.mod h1:+q7caT6mIeJjmUgiO5JbbZM1Tdw7OgExlN1Ot7wWweo=
 github.com/go-logr/logr v1.2.2/go.mod h1:jdQByPbusPIv2/zmleS9BjJVeZ6kBagPoEUsqbVz/1A=

@@ -34,5 +34,5 @@ github.com/aws/aws-sdk-go-v2/service/sts v1.57.2 h1:uc7f5ELDSbtnQfkionOCP+HiFoUH
 github.com/aws/aws-sdk-go-v2/service/sts v1.57.2/go.mod h1:ka//rO0yb3zlbMV0nZrVBdfGjhUFIwOw+ItW3Wb7f6M=
 github.com/aws/smithy-go v1.31.2 h1:jJrhCt04FIToGIgaGlXMXSyT1i0UZ5jYTrQ561hCm9Y=
 github.com/aws/smithy-go v1.31.2/go.mod h1:ETKfyR6YQKD5kMM7NCLBFaL1TuQ+X9hLTHdy8IM7JTg=
-github.com/descoped/llm-client/go v0.4.0 h1:dykLGEIgcR25rHGpkksE5aADW8d2oTV8VDtWnI72laY=
-github.com/descoped/llm-client/go v0.4.0/go.mod h1:gaj7xR+LP5yPPfLbZ4nCm8de5zbYV1SkOl3cU4zPD0I=
+github.com/descoped/llm-client/go v0.4.1 h1:tnd3v9LteUogIWVpRVvd/F7IW9waaRCN6aGCOv5kGQ0=
+github.com/descoped/llm-client/go v0.4.1/go.mod h1:gaj7xR+LP5yPPfLbZ4nCm8de5zbYV1SkOl3cU4zPD0I=
