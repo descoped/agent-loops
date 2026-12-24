@@ -440,7 +440,7 @@ func (t *TraceSink) flushLocked(ctx context.Context) error {
 		t.events = 0
 		return nil
 	}
-	return errors.New("s3 flush trace segment: retry exhausted")
+	return errors.New("s3 flush trace segment: repeated precondition conflict")
 }
 
 // FactStore implements agentloops.FactStore using sharded create-only JSONL objects
