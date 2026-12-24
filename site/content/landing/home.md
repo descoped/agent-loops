@@ -3,7 +3,7 @@ title: "Agent Loops: bounded LLM agent loops in Go"
 description: >-
   Go library for LLM agent loops with budgets, kill switches, independent verification, idempotent runs and
   confined tools. Runs locally, on AWS Lambda and in containers.
-eyebrow: "Go library · Apache 2.0"
+eyebrow: "Go library"
 headline: "Bounded LLM agent loops in Go"
 subline: >-
   Run a model with tools under limits on turns, tokens and time. Verify the result in code or with a second model
