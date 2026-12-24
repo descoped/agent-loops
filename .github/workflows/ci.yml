@@ -106,6 +106,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - dir: adapters/gcs
+            cgo_zero: true
           - dir: adapters/otel
             cgo_zero: true
           - dir: adapters/s3
