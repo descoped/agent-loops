@@ -22,6 +22,7 @@
       "Condition": {
         "StringLike": {
           "s3:prefix": [
+            "YOUR_PREFIX/state/*",
             "YOUR_PREFIX/facts/*",
             "YOUR_PREFIX/traces/*",
             "YOUR_PREFIX/control/KILLSWITCH"

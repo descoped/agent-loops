@@ -2,7 +2,7 @@
 
 Reference blueprints for running `agent-loops` at **$0 idle cost** on AWS Lambda (`provided.al2023`, `arm64`) and AWS ECS Fargate Spot, showing how production hosts wire `adapters/s3` and `adapters/otel`.
 
-> Note: By default `Dockerfile.fargate` and `Dockerfile.lambda` build `./examples/aws_worker`, which uses in-memory stores and an offline demo provider so container quick-starts run with zero credentials. Override `TARGET_PKG` with your own worker binary wired to `adapters/s3` and `adapters/otel` for production.
+> Note: By default `Dockerfile.fargate` and `Dockerfile.lambda` build `./examples/aws_worker`, which uses in-memory stores and an offline demo provider so container quick-starts run with zero credentials. Override `TARGET_PKG` with your own worker binary wired to `adapters/s3` and `adapters/otel` for production, and `TARGET_MODULE` when that binary has its own `go.mod`.
 
 ## Files
 
@@ -79,6 +79,32 @@ GOWORK=off go test -tags=integration -v -race ./...
 3. To verify a least-privilege Agent role built from `iam-agent-policy.json` (which must NOT be able to write `control/KILLSWITCH`), run with `AGENT_LOOPS_S3_TEST_SKIP_KILLSWITCH_WRITE=true` and `AGENT_LOOPS_S3_TEST_EXACT_PREFIX=true` (matching `YOUR_PREFIX` in the IAM policy, or grant `it-smoke/*` in the scratch policy). Because the Agent role intentionally lacks `s3:DeleteObject`, clean up scratch objects afterward with a privileged principal or a bucket lifecycle rule. This check explicitly verifies against real AWS S3 that:
    - absent `control/KILLSWITCH` returns `Halted=false` (`404 NoSuchKey`, not `403 AccessDenied` — confirm on your AWS account before production rollout), and
    - `PutObject` on `control/KILLSWITCH` fails specifically with AWS error code `AccessDenied`.
+
+   If an absent object returns `403`, S3 did not match the `s3:prefix` condition for `GetObject`: the kill switch stops every run, and loading a missing `state/` document fails. Then allow `s3:ListBucket` on the bucket without the condition (the agent can list key names in the whole bucket, so give it a bucket of its own) and run the check again.
+
+### Lambda and ECS Fargate with the smoke worker
+
+`adapters/s3/cmd/smoke-worker` keeps claims, facts, traces and the kill switch in S3 and calls no LLM. Its provider waits for a set delay before it answers, which gives time to interrupt a run.
+
+```bash
+docker build -f deploy/aws/Dockerfile.fargate \
+  --build-arg TARGET_MODULE=adapters/s3 --build-arg TARGET_PKG=./cmd/smoke-worker -t smoke-fargate .
+docker build --provenance=false -f deploy/aws/Dockerfile.lambda \
+  --build-arg TARGET_MODULE=adapters/s3 --build-arg TARGET_PKG=./cmd/smoke-worker -t smoke-lambda .
+```
+
+Lambda refuses an image index, so build the image you push without provenance attestations.
+
+Set `AGENT_LOOPS_S3_BUCKET` and `AGENT_LOOPS_S3_PREFIX` on the task and the function. For a local S3-compatible server, add `AGENT_LOOPS_S3_ENDPOINT` and `AGENT_LOOPS_S3_PATH_STYLE=true`.
+
+| Check | Fargate (environment) | Lambda (event) | Expected `stop_reason` | Exit code |
+|---|---|---|---|---|
+| Complete | `RUN_KEY=a` | `{"run_key":"a"}` | `completed`, 54 tokens | 0 |
+| Same key again | `RUN_KEY=a` | `{"run_key":"a"}` | `short_circuited`, 0 tokens | 0 |
+| Interrupt | `RUN_KEY=b DELAY=5m`, then `aws ecs stop-task` | `{"run_key":"b","delay":"5m"}`, stops 5 s before the timeout | `interrupted` | 6 |
+| Kill switch | write `control/KILLSWITCH`, then `RUN_KEY=c` | write it, then `{"run_key":"c"}` | `kill_switched` | 3 |
+
+A claim lasts 20 minutes; use a new key for each check. After an interrupted run, its trace segment must be under `<prefix>/traces/`.
 
 ---
 
