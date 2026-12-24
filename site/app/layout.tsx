@@ -72,7 +72,7 @@ export default async function RootLayout({
           <div className="site-footer-inner">
             <span>
               A <a href="https://descoped.io/">Descoped</a> product · © 2026 ·{' '}
-              <a href="https://github.com/descoped/agent-loops/blob/main/LICENSE">Apache-2.0 License</a>
+              <a href="https://github.com/descoped/agent-loops/blob/main/LICENSE">APL2</a>
             </span>
             <span>
               Built with <a href="https://krantho.com">Krantho</a>
