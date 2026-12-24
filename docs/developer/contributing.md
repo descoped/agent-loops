@@ -92,8 +92,8 @@ pnpm build
 pnpm check-links
 ```
 
-[release.yml](../../.github/workflows/release.yml) starts on a tag `v<version>` on `main`, which only the owner creates. It
-tags the adapter modules at the same version, installs every module from `proxy.golang.org` and creates the GitHub
+[release.yml](../../.github/workflows/release.yml) starts on a tag `v<version>` on `main`, which only the owner creates.
+It tags the adapter modules at the same version, installs every module from `proxy.golang.org` and creates the GitHub
 release from `CHANGELOG.md`.
 
 ## New adapter modules
