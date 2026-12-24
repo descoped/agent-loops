@@ -104,14 +104,14 @@ Set `AGENT_LOOPS_S3_BUCKET` and `AGENT_LOOPS_S3_PREFIX` on the task and the func
 | Interrupt | `RUN_KEY=b DELAY=5m`, then `aws ecs stop-task` | `{"run_key":"b","delay":"1h"}`, stops 15 s before the function timeout | `interrupted` | 6 |
 | Kill switch | write `control/KILLSWITCH`, then `RUN_KEY=c` | write it, then `{"run_key":"c"}` | `kill_switched` | 3 |
 
-A completed run keeps its key for good: running it again gives `short_circuited`. To repeat it, use a new key or delete `<prefix>/state/runs/<key>` with an administrator login; the example agent and operator roles cannot. A run that was interrupted, halted or failed releases its key, so the same key can be retried at once. A killed process, or a release that could not be saved, leaves the claim behind until 20 minutes plus the delay have passed; the retry then gives `short_circuited` with exit code 0 and `"detail":"run already claimed"` although the work is not done. After an interrupted run, its trace segment must be under `<prefix>/traces/`.
+A completed key is permanent: a second run returns `short_circuited`. To repeat a run, use a new key or delete `<prefix>/state/runs/<key>` as an administrator; the example agent and operator roles have no permission to delete it. An interrupted, halted or failed run releases its claim, and the key can be retried immediately. If the process is killed or the release fails, the claim expires after 20 minutes plus the delay. Until then, a retry returns `short_circuited` with exit code 0 and `"detail":"run already claimed"`, although the run is incomplete. After an interrupted run, its trace segment must be under `<prefix>/traces/`.
 
 ---
 
 ## 3. Production Wiring Checklist
 
-- **S3 client:** Keep the SDK's default retries. `adapters/s3` makes one attempt for `StateStore.Save` and `FactStore.Append` itself, so a lost HTTP response on a succeeded conditional write is not retried into a false `412` conflict, and reads such as the kill switch check may retry.
-- **Idle connections on Lambda:** Lambda freezes the process between invocations, and S3 closes the idle connection meanwhile. The next write on it fails with `EOF`. Give the client an `IdleConnTimeout` of a few seconds, as `adapters/s3/cmd/smoke-worker` does:
+- **S3 client retries:** Keep the SDK's default retries. `adapters/s3` disables them per request for the conditional writes in `StateStore.Save` and `FactStore.Append`, where a retry after a lost response would return a false `412`.
+- **Idle connections on Lambda:** S3 closes idle connections while Lambda freezes the execution environment, and the next write on a stale connection fails with `EOF`. Set `IdleConnTimeout` to a few seconds, as in `adapters/s3/cmd/smoke-worker`:
   ```go
   // awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
   cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithHTTPClient(
@@ -121,17 +121,17 @@ A completed run keeps its key for good: running it again gives `short_circuited`
 - **ECS Fargate Spot ($0 idle, zero NAT Gateway):**
   - Run tasks on demand via EventBridge Scheduler in a public subnet with `assignPublicIp=ENABLED` (avoids ~$32/mo NAT Gateway idle cost) and a restricted outbound-only security group.
   - Wire `awslambda.WithSignalInterrupt(context.Background())` so Fargate's `SIGTERM` (up to 120 s Spot warning) stops cleanly with `StopInterrupted` (exit code `6`) and flushes `TraceSink` + OTel exporters via `context.WithoutCancel(ctx)`.
-  - Fargate has no timeout of its own: a run that hangs in a model or tool call is billed until somebody stops the task. Set `Budget.MaxWallClock` to the longest time the run may take, and give the claim a longer ttl.
+  - Fargate has no task timeout: a hung run is billed until the task is stopped. Set `Budget.MaxWallClock` to the maximum run duration, and a claim TTL that exceeds it.
 - **AWS Lambda (`provided.al2023`, `arm64`, up to 30 min):**
-  - Set the function timeout to the maximum of 1,800 s (5,400 s for asynchronous invocations on Lambda Managed Instances). Lambda bills the time a run takes, not its timeout. Limit a run with the loop's `Budget` instead.
-  - Give `lifecycle.ClaimRun` a ttl longer than the function timeout. A shorter one lets a second run start while the first still works. (The smoke worker derives its ttl from the delay, which bounds its run.)
+  - Set the function timeout to the maximum of 1,800 s (5,400 s for asynchronous invocations on Lambda Managed Instances). Lambda bills the actual duration, not the timeout. Use `Budget` to limit a run.
+  - Set a `lifecycle.ClaimRun` TTL that exceeds the function timeout. A shorter TTL allows concurrent runs of the same key. The smoke worker computes the TTL from its delay.
   - Build a zip package directly with `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bootstrap . && zip function.zip bootstrap`, or deploy `Dockerfile.lambda`.
   - Initialize a single process-wide `Router` (`NewRouter(cfg, creds, nil, "")`) once on cold start so warm invocations share `*llmclient.AimdLimiter` and HTTP connection pools.
-  - `runtime/awslambda.Run` subtracts `DefaultShutdownMargin` (5 s) from `Lambda-Runtime-Deadline-Ms` and cancels with `agentloops.ErrInterrupted` so traces and OTel metrics flush before Lambda freezes the sandbox. A worker that claims its runs needs more time when S3 is slow: set `awslambda.WithShutdownMargin(15 * time.Second)` (10 s for the trace, 3 s to release the claim) as the smoke worker does. A function timeout that is not longer than the margin fails every invocation with `Runtime.TimeoutTooShort`; the Lambda default is 3 s.
+  - `runtime/awslambda.Run` subtracts `DefaultShutdownMargin` (5 s) from `Lambda-Runtime-Deadline-Ms` and cancels with `agentloops.ErrInterrupted` so traces and OTel metrics flush before Lambda freezes the sandbox. For a worker that uses `lifecycle.ClaimRun`, set `awslambda.WithShutdownMargin(15 * time.Second)`: up to 10 s for the trace and 3 s for the claim release. The function timeout must exceed the margin; otherwise every invocation fails with `Runtime.TimeoutTooShort`. The Lambda default timeout is 3 s.
 - **Secrets:** Inject LLM API keys (Anthropic, OpenAI, Gemini) via ECS Task Definition `secrets` (AWS Secrets Manager / SSM Parameter Store) or Lambda environment/extension — zero AWS Secrets Manager SDK in Go code. Note that AWS Bedrock is not currently a wire adapter in `descoped/llm-client`.
 - **Observability:** Wire `adapters/otel` (`New`, then `SpanStarter()`, `Observer()` and `TraceContext()`) to AWS ADOT Collector, CloudWatch OTLP, or Grafana Cloud, and flush with `Shutdown(flushCtx)` / `ForceFlush(flushCtx)` before exit.
-- **Log failures on Lambda:** Lambda returns a handler error to the caller only, not to CloudWatch Logs. A schedule or an asynchronous call has no caller that reads it, so write one log line per failed run, as the smoke worker does.
-- **Expiry rules:** Never let a lifecycle rule cover `control/` or `state/`. It would delete `control/KILLSWITCH`, which starts the loops again, and the claims and checkpoints.
+- **Error logging on Lambda:** Lambda does not write handler errors to CloudWatch Logs. Log them in the handler; for scheduled and asynchronous invocations the log is the only record.
+- **S3 lifecycle rules:** Exclude `control/` and `state/` from expiration. Expiration deletes `control/KILLSWITCH`, which resumes the loops, and the claims and checkpoints in `state/`.
 - **Emergency Kill Switch:** Activate from the operator role with:
   ```bash
   printf 'maintenance pause' | aws s3 cp - s3://YOUR_BUCKET_NAME/YOUR_PREFIX/control/KILLSWITCH
