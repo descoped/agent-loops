@@ -104,7 +104,7 @@ Set `AGENT_LOOPS_S3_BUCKET` and `AGENT_LOOPS_S3_PREFIX` on the task and the func
 | Interrupt | `RUN_KEY=b DELAY=5m`, then `aws ecs stop-task` | `{"run_key":"b","delay":"5m"}`, stops 5 s before the timeout | `interrupted` | 6 |
 | Kill switch | write `control/KILLSWITCH`, then `RUN_KEY=c` | write it, then `{"run_key":"c"}` | `kill_switched` | 3 |
 
-A completed run keeps its key for good: running it again gives `short_circuited`. A run that was interrupted, halted or failed releases its key, so the same key can be retried at once. Only a killed process leaves its claim behind, for up to 20 minutes; the retry then gives `short_circuited` with exit code 0 and `"detail":"run already claimed"` although the work is not done. After an interrupted run, its trace segment must be under `<prefix>/traces/`.
+A completed run keeps its key for good: running it again gives `short_circuited`. To repeat it, use a new key or delete `<prefix>/state/runs/<key>` with an administrator login; the example agent and operator roles cannot. A run that was interrupted, halted or failed releases its key, so the same key can be retried at once. A killed process, or a release that could not be saved, leaves the claim behind for up to 20 minutes; the retry then gives `short_circuited` with exit code 0 and `"detail":"run already claimed"` although the work is not done. After an interrupted run, its trace segment must be under `<prefix>/traces/`.
 
 ---
 

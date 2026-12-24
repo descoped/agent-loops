@@ -95,7 +95,7 @@ func ClaimRun(ctx context.Context, store agentloops.StateStore, key, runID strin
 }
 
 // CompleteRun marks the claim's key as completed for good: every later ClaimRun returns ErrCompleted. Call it after the
-// run's results are saved.
+// run's results are saved. To run a completed key again, delete its document "runs/<key>" from the store.
 func CompleteRun(ctx context.Context, store agentloops.StateStore, claim Claim) error {
 	return endClaim(ctx, store, claim, claimPayload{RunID: claim.RunID, ExpiresAt: claim.ExpiresAt, Completed: true})
 }

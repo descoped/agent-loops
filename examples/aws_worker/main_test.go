@@ -14,6 +14,7 @@ import (
 	"time"
 
 	agentloops "github.com/descoped/agent-loops"
+	"github.com/descoped/agent-loops/lifecycle"
 	"github.com/descoped/agent-loops/runtime/awslambda"
 )
 
@@ -43,7 +44,7 @@ func TestAWSWorkerFargateModeAndIdempotentClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleTask(2): %v", err)
 	}
-	if dup.StopReason != agentloops.StopShortCircuited || dup.Tokens != 0 {
+	if dup.StopReason != agentloops.StopShortCircuited || dup.Tokens != 0 || dup.Detail != lifecycle.ErrCompleted.Error() {
 		t.Fatalf("expected StopShortCircuited with 0 tokens, got %+v", dup)
 	}
 

@@ -44,6 +44,7 @@ type workerOutput struct {
 	Summary    string                `json:"summary,omitempty"`
 	Tokens     uint64                `json:"tokens"`
 	Traces     int                   `json:"traces"`
+	Detail     string                `json:"detail,omitempty"`
 }
 
 // offlineDemoProvider is a minimal offline Provider for runnable examples
@@ -135,7 +136,7 @@ func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (ou
 	// A completed run keeps its key for good; any other ending releases it for a retry.
 	claim, err := lifecycle.ClaimRun(ctx, w.stateStore, ev.RunKey, runID, 10*time.Minute, nil)
 	if errors.Is(err, lifecycle.ErrClaimed) {
-		return workerOutput{RunKey: ev.RunKey, StopReason: agentloops.StopShortCircuited}, nil
+		return workerOutput{RunKey: ev.RunKey, StopReason: agentloops.StopShortCircuited, Detail: err.Error()}, nil
 	}
 	if err != nil {
 		if reason, ok := agentloops.StopReasonFromContext(ctx); ok {
