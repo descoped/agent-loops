@@ -84,8 +84,8 @@ func NewRouterFromProviders(cfg RouterConfig, providers map[string]llmclient.Pro
 	if err := validateRouterConfig(cfg); err != nil {
 		return nil, err
 	}
-	if cfg.Observer != nil || cfg.TraceContext != nil {
-		return nil, errors.New("NewRouterFromProviders cannot attach Observer or TraceContext; configure them when constructing providers")
+	if cfg.Observer != nil || cfg.TraceContext != nil || len(cfg.ProfileOptions) > 0 {
+		return nil, errors.New("NewRouterFromProviders cannot apply Observer, TraceContext or ProfileOptions; configure them when constructing providers")
 	}
 	r := &Router{cfg: cfg, providers: make(map[string]llmclient.Provider, len(cfg.Profiles)), sink: sink, runID: runID}
 	for _, p := range cfg.Profiles {

@@ -127,7 +127,7 @@ func (v *CitationPolicyVerifier) Verify(ctx context.Context, artifact agentloops
 	}
 	var urls, factIDs []string
 	var issues []agentloops.Issue
-	seenFact := map[string]struct{}{}
+	seen := map[string]struct{}{}
 	for _, raw := range artifact.Citations {
 		s := strings.TrimSpace(raw)
 		if s == "" {
@@ -138,16 +138,18 @@ func (v *CitationPolicyVerifier) Verify(ctx context.Context, artifact agentloops
 			})
 			continue
 		}
-		if looksLikeURL(s) {
-			urls = append(urls, s)
+		if _, dup := seen[s]; dup {
 			continue
 		}
-		if _, dup := seenFact[s]; !dup {
-			seenFact[s] = struct{}{}
+		seen[s] = struct{}{}
+		if looksLikeURL(s) {
+			urls = append(urls, s)
+		} else {
 			factIDs = append(factIDs, s)
 		}
 	}
-	resolvedFacts := 0
+	// Repeated citations count once, and a cited fact counts only when it is found.
+	total := len(urls)
 	if len(factIDs) > 0 {
 		if facts == nil {
 			issues = append(issues, agentloops.Issue{
@@ -175,31 +177,20 @@ func (v *CitationPolicyVerifier) Verify(ctx context.Context, artifact agentloops
 					})
 					continue
 				}
-				resolvedFacts++
+				total++
 				if src := strings.TrimSpace(f.Source); looksLikeURL(src) {
 					urls = append(urls, src)
 				}
 			}
 		}
 	}
-	// Count only resolved citations (direct URLs + resolved fact records).
-	verdict := verifyURLList(v.policy.Name, urls, len(urls)+resolvedFacts-countFactURLs(urls, artifact.Citations), v.policy)
+	verdict := verifyURLList(v.policy.Name, urls, total, v.policy)
 	if len(issues) > 0 {
 		verdict.Passed = false
 		verdict.Issues = append(issues, verdict.Issues...)
 		verdict.Summary = fmt.Sprintf("%d citation policy violation(s)", len(verdict.Issues))
 	}
 	return verdict, nil
-}
-
-func countFactURLs(allURLs, rawCitations []string) int {
-	direct := 0
-	for _, raw := range rawCitations {
-		if looksLikeURL(strings.TrimSpace(raw)) {
-			direct++
-		}
-	}
-	return max(0, len(allURLs)-direct)
 }
 
 func verifyURLList(name string, urls []string, total int, policy CitationPolicy) agentloops.Verdict {

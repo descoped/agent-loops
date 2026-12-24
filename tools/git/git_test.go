@@ -109,6 +109,22 @@ func TestWorktreeLifecycle(t *testing.T) {
 		t.Fatalf("RemoveWorktree wt3: %v", err)
 	}
 
+	// Hooks of the repository do not run.
+	hookRan := filepath.Join(wtParent, "hook-ran")
+	hook := filepath.Join(repo, ".git", "hooks", "post-checkout")
+	if err := os.MkdirAll(filepath.Dir(hook), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\ntouch '"+hookRan+"'\n"), 0o700); err != nil { //nolint:gosec // a hook must be executable
+		t.Fatal(err)
+	}
+	if err := git.CreateWorktree(ctx, repo, filepath.Join(wtParent, "wt-hook"), "feat/hook"); err != nil {
+		t.Fatalf("CreateWorktree with a hook: %v", err)
+	}
+	if _, err := os.Stat(hookRan); !os.IsNotExist(err) {
+		t.Fatalf("the post-checkout hook ran (err=%v)", err)
+	}
+
 	// Reject flag-injection and invalid branch names.
 	for _, badBranch := range []string{"-f", "--orphan", "bad..branch", "has space"} {
 		if err := git.CreateWorktree(ctx, repo, filepath.Join(wtParent, "bad"), badBranch); err == nil {

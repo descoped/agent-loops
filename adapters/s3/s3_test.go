@@ -384,6 +384,10 @@ func TestTraceSinkSegmentedFlushAndFactStoreShards(t *testing.T) {
 	if err := fs.Append(ctx, agentloops.Fact{ID: "f3", Subject: "repo-a", Predicate: "status", Object: "green", Source: "ci"}); err != nil {
 		t.Fatalf("Append 2: %v", err)
 	}
+	// A fact that Query could not read back is refused.
+	if err := fs.Append(ctx, agentloops.Fact{ID: "big", Object: strings.Repeat("x", 4<<20)}); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("Append of an oversized fact: err=%v, want a refusal", err)
+	}
 	got, err := fs.Query(ctx, agentloops.FactQuery{Subject: "repo-a"})
 	if err != nil || len(got) != 2 || got[0].ID != "f1" || got[1].ID != "f3" {
 		t.Fatalf("Query subject=repo-a got %+v err=%v", got, err)

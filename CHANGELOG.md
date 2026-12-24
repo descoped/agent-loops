@@ -43,6 +43,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moved host-only lifecycle helpers (`ClaimRun`, `ApprovalCheckpoint`, `HashArtifact`, `CheckResume`) into `lifecycle/` and declarative JSON turn scheduling (`LoopData`, `TurnSchedule`, `TurnRule`) into `schedule/`, exporting `Budget.Validate()` and reclaiming ~190 SLOC of root headroom while keeping the root module well under the 2,000-SLOC ceiling.
 
 ### Fixed
+- A checker loop refuses non-read-only tools in `LoopConfig.Tools`, as it already did for provider tools.
+- A run whose timeout or interruption occurs during a kill switch check ends as `timeout` or `interrupted`, not as `kill_switched`. The error of a run stopped by the background check contains the reason of the kill switch and matches `ErrKilled`.
+- The token estimate of a turn includes the messages of a previous response without usage data.
+- An artifact with malformed `citations` or `metadata` ends the run with an error. Previously, the fields were dropped.
+- `NewRouterFromProviders` refuses `ProfileOptions`, which it cannot apply. `schedule` refuses a rule with an unknown phase.
+- `verify.CitationPolicyVerifier` counts a repeated URL once.
+- `tools/git` does not run the hooks of the repository.
+- The guide in `deploy/gcp` grants `storage.objects.list` on the bucket, which `FactStore.Query` requires.
+- `adapters/s3` and `adapters/gcs`: `FactStore.Append` refuses a fact over the line limit of `Query`.
 - `adapters/{gcs,otel,s3,sqlite,wasm}` require a resolvable version of the root module. `go get github.com/descoped/agent-loops/adapters/<name>@latest` failed on the placeholder `v0.0.0`, because `replace` applies only inside this repository.
 - AWS guide and workers: support for the 30-minute Lambda timeout (previously 15 minutes). The smoke worker and `examples/aws_worker` set no `MaxWallClock`, and their claim TTL exceeds the maximum run duration.
 - `runtime/awslambda`: an invocation whose remaining time does not exceed the shutdown margin fails with `Runtime.TimeoutTooShort` and logs both durations. Previously, every run of such a function ended as `interrupted` without an error message.
