@@ -83,8 +83,8 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			endRunSpan(res.Err, runSpanAttrs(cfg.Name, res))
 		}
 	}()
-	if isChecker && !toolAccess(cfg.Tools, cfg.ProviderTools).IsReadOnly() {
-		return fail(StopError, errors.New("checker refuses non-read-only tools and provider tools"))
+	if a := toolAccess(cfg.Tools, cfg.ProviderTools); isChecker && !a.IsReadOnly() {
+		return fail(StopError, fmt.Errorf("checker refuses non-read-only tools and provider tools (access=%d)", a))
 	}
 	if err := checkPromptMedia(req.Prompt, tracker); err != nil {
 		return fail(StopError, err)
