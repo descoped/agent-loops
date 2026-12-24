@@ -38,13 +38,13 @@ import (
 
 const (
 	model = "smoke-model"
-	// The claim lasts for the run's delay plus this, so it cannot expire while the run is still working.
+	// Added to the run's delay, so that the claim TTL exceeds the run duration.
 	claimTTL = 20 * time.Minute
-	// Lambda freezes the process between invocations, and S3 closes the idle connection meanwhile. A write on such a
-	// connection fails with EOF, so a connection that was idle for longer than this is not used again.
+	// S3 closes idle connections while Lambda freezes the execution environment. A write on a stale connection fails
+	// with EOF.
 	idleConnTimeout = 5 * time.Second
-	// With a slow S3, an interrupted run needs up to 13 s: 5 s for the last trace event, 5 s to flush the trace and 3 s to
-	// release the claim. A process that Lambda stops before that blocks its key until the claim expires.
+	// Maximum shutdown duration on slow storage is 13 s: 5 s for the last trace event, 5 s for the trace flush and 3 s
+	// for the claim release. Without the release, the key is blocked until the claim expires.
 	shutdownMargin = 15 * time.Second
 )
 
@@ -235,7 +235,7 @@ func run() int {
 			}
 			out, err := w.handle(ctx, inv.RequestID, ev)
 			if err != nil {
-				// Lambda gives the error to the caller only, and an asynchronous call has none.
+				// Lambda does not write handler errors to CloudWatch Logs.
 				fmt.Fprintf(os.Stderr, "run_id=%s run_key=%q error: %v\n", inv.RequestID, ev.RunKey, err)
 				return nil, err
 			}

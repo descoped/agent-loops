@@ -47,8 +47,8 @@ const endClaimTimeout = 3 * time.Second
 // ClaimRun atomically claims "runs/<key>" via StateStore CAS before any LLM work starts.
 // It returns ErrCompleted when a run with the key has completed, and ErrClaimed when another run holds the key.
 //
-// End every claim with CompleteRun or ReleaseRun. A claim that is not ended, because the process was killed, blocks the
-// key until ttl has passed: choose a ttl just above the longest run, and do not treat ErrClaimed as finished work.
+// Call CompleteRun or ReleaseRun at the end of the run. If the process is killed first, the claim blocks the key until
+// it expires: set a ttl slightly above the maximum run duration, and do not treat ErrClaimed as completion.
 func ClaimRun(ctx context.Context, store agentloops.StateStore, key, runID string, ttl time.Duration, now func() time.Time) (Claim, error) {
 	key, runID = strings.TrimSpace(key), strings.TrimSpace(runID)
 	if store == nil || key == "" || runID == "" || ttl <= 0 {
@@ -94,14 +94,14 @@ func ClaimRun(ctx context.Context, store agentloops.StateStore, key, runID strin
 	return Claim{Key: stateKey, RunID: runID, Version: ver, ExpiresAt: expiresAt}, nil
 }
 
-// CompleteRun marks the claim's key as completed for good: every later ClaimRun returns ErrCompleted. Call it after the
+// CompleteRun marks the claim's key as completed permanently: every later ClaimRun returns ErrCompleted. Call it after the
 // run's results are saved. To run a completed key again, delete its document "runs/<key>" from the store.
 func CompleteRun(ctx context.Context, store agentloops.StateStore, claim Claim) error {
 	return endClaim(ctx, store, claim, claimPayload{RunID: claim.RunID, ExpiresAt: claim.ExpiresAt, Completed: true})
 }
 
-// ReleaseRun gives up the claim, so that a retry can claim the key at once. Call it when a run ends without completing:
-// interrupted, stopped by the kill switch or a budget, or failed.
+// ReleaseRun releases the claim, and a retry can claim the key immediately. Call it for an incomplete run: interrupted,
+// halted by the kill switch, over budget or failed.
 func ReleaseRun(ctx context.Context, store agentloops.StateStore, claim Claim) error {
 	return endClaim(ctx, store, claim, claimPayload{RunID: claim.RunID})
 }
@@ -124,8 +124,8 @@ func endClaim(ctx context.Context, store agentloops.StateStore, claim Claim, pay
 	return nil
 }
 
-// saveClaim saves doc. When the outcome is unknown, because the response was lost, it reads the key back: the content
-// names the run, so finding it there means that the save succeeded.
+// saveClaim saves doc. After an ambiguous error, such as a lost response, it loads the key: matching content, which
+// includes the run ID, confirms the save.
 func saveClaim(ctx context.Context, store agentloops.StateStore, doc agentloops.Document) (string, error) {
 	ver, err := store.Save(ctx, doc)
 	if err == nil || errors.Is(err, agentloops.ErrVersionConflict) {

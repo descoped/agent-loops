@@ -43,7 +43,7 @@ Cloud Run Jobs sends `SIGTERM` followed by `SIGKILL` after **10 seconds** when a
 
 - Wrap the root context with `signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)` and translate cancellation into `agentloops.ErrInterrupted` (`StopInterrupted`, exit code `6`).
 - Flush `adapters/gcs.TraceSink.Close(flushCtx)` and `adapters/otel` `Shutdown(flushCtx)` with a bounded `context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)` so the final trace segment and OTel spans land cleanly before `SIGKILL`.
-- Configure Cloud Run Jobs `maxRetries: 0` when using `lifecycle.ClaimRun` with strict idempotency, or end every claim with `CompleteRun` or `ReleaseRun`: a retry of a completed run then short-circuits with 0 LLM tokens, and a retry of a failed run starts at once.
+- Configure Cloud Run Jobs `maxRetries: 0` when using `lifecycle.ClaimRun` with strict idempotency, or call `CompleteRun` or `ReleaseRun` at the end of each run: a retry of a completed run short-circuits with 0 LLM tokens, and a retry of a failed run starts immediately.
 
 ## Bucket Lifecycle Policy
 

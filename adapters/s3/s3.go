@@ -130,8 +130,8 @@ func buildConfig(opts []Option) (config, error) {
 	return c, nil
 }
 
-// singleAttempt turns off SDK retries for one create-only or compare-and-swap write, whatever the client's own setting:
-// a retry after a lost response would report the caller's own successful write as a conflict.
+// singleAttempt disables SDK retries for a conditional write. A retry after a lost response would report the successful
+// write as a conflict.
 func singleAttempt(o *awss3.Options) { o.RetryMaxAttempts = 1 }
 
 func validateBase(client Client, bucket string) (string, error) {
