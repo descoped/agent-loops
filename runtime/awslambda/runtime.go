@@ -32,7 +32,10 @@ import (
 const (
 	// DefaultShutdownMargin is subtracted from Lambda-Runtime-Deadline-Ms so
 	// handlers have time to flush TraceSink segments and OTel exporters before
-	// Lambda freezes the execution environment.
+	// Lambda freezes the execution environment. Against slow storage RunLoop
+	// needs up to 10 s after an interrupt, and lifecycle.ReleaseRun up to 3 s
+	// more: a handler that uses both should set WithShutdownMargin to 15 s and
+	// a function timeout well above that.
 	DefaultShutdownMargin = 5 * time.Second
 	// DefaultMaxPayloadBytes matches AWS Lambda's 6 MiB synchronous payload limit.
 	DefaultMaxPayloadBytes = 6 * 1024 * 1024

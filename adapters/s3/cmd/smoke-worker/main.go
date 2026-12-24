@@ -43,6 +43,9 @@ const (
 	// Lambda freezes the process between invocations, and S3 closes the idle connection meanwhile. A write on such a
 	// connection fails with EOF, so a connection that was idle for longer than this is not used again.
 	idleConnTimeout = 5 * time.Second
+	// With a slow S3, an interrupted run needs up to 13 s: 5 s for the last trace event, 5 s to flush the trace and 3 s to
+	// release the claim. A process that Lambda stops before that blocks its key until the claim expires.
+	shutdownMargin = 15 * time.Second
 )
 
 type event struct {
@@ -241,7 +244,7 @@ func run() int {
 				fmt.Println(string(raw))
 			}
 			return raw, err
-		})
+		}, awslambda.WithShutdownMargin(shutdownMargin))
 		if err != nil && !errors.Is(err, agentloops.ErrInterrupted) {
 			fmt.Fprintln(os.Stderr, "lambda runtime:", err)
 			return 1

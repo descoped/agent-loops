@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -142,4 +143,53 @@ func TestIdleConnectionsAreNotReused(t *testing.T) {
 	if !ok || hc.GetTransport().IdleConnTimeout != idleConnTimeout {
 		t.Fatalf("the S3 client does not limit idle connections to %s", idleConnTimeout)
 	}
+}
+
+// slowS3 becomes slow when the run is interrupted: trace writes hang until their timeout, and saves take 2.9 s.
+type slowS3 struct {
+	*memS3
+	interrupted context.Context
+}
+
+func (s slowS3) PutObject(ctx context.Context, in *awss3.PutObjectInput, opts ...func(*awss3.Options)) (*awss3.PutObjectOutput, error) {
+	if s.interrupted.Err() != nil {
+		wait := 2900 * time.Millisecond
+		if strings.Contains(aws.ToString(in.Key), "/traces/") {
+			wait = time.Hour
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return s.memS3.PutObject(ctx, in, opts...)
+}
+
+func TestInterruptedRunReleasesItsClaimBeforeTheLambdaDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &memS3{objs: map[string][]byte{}}
+		deadline := time.Now().Add(time.Minute)
+		ctx, cancel := context.WithDeadlineCause(context.Background(), deadline.Add(-shutdownMargin), agentloops.ErrInterrupted)
+		defer cancel()
+		w, err := newWorker(slowS3{m, ctx}, "bucket", "smoke")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := w.handle(ctx, "run-1", event{RunKey: "key-1", Delay: agentloops.Duration(time.Hour)})
+		if err != nil || out.StopReason != agentloops.StopInterrupted {
+			t.Fatalf("run = %+v, err=%v", out, err)
+		}
+		if left := time.Until(deadline); left <= 0 {
+			t.Fatalf("the clean-up ended %s after the Lambda deadline", -left)
+		} else {
+			t.Logf("clean-up took %s, %s left", shutdownMargin-left, left)
+		}
+		if w, err = newWorker(m, "bucket", "smoke"); err != nil {
+			t.Fatal(err)
+		}
+		if out, err = w.handle(context.Background(), "run-2", event{RunKey: "key-1"}); err != nil || out.StopReason != agentloops.StopCompleted {
+			t.Fatalf("retry = %+v, err=%v", out, err)
+		}
+	})
 }

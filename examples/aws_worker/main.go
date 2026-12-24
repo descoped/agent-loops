@@ -217,6 +217,7 @@ func run() int {
 	defer stop()
 
 	if awslambda.IsLambdaRuntime() {
+		// Up to 13 s of clean-up after an interrupt: last trace event 5 s, trace flush 5 s, claim release 3 s.
 		err := awslambda.Run(ctx, func(invCtx context.Context, inv awslambda.Invocation) ([]byte, error) {
 			var ev taskEvent
 			if len(inv.Payload) > 0 {
@@ -229,7 +230,7 @@ func run() int {
 				return nil, err
 			}
 			return json.Marshal(out)
-		})
+		}, awslambda.WithShutdownMargin(15*time.Second))
 		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, agentloops.ErrInterrupted) {
 			fmt.Fprintf(os.Stderr, "lambda runtime: %v\n", err)
 			return 1
