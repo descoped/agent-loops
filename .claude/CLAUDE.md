@@ -102,7 +102,8 @@ One version for the root module and all adapters. Only on the owner's word:
 1. Pull request: `## [Unreleased]` in `CHANGELOG.md` becomes `## [X.Y.Z] - date`, and every `adapters/*/go.mod` that
    requires the root module requires `vX.Y.Z`. Check with `.github/scripts/check-release.sh X.Y.Z`. Merge and wait for CI
    on `main`.
-2. Optional dry run: `gh workflow run release.yml -f version=X.Y.Z`.
+2. Dry run: `gh workflow run release.yml -f version=X.Y.Z`. It must pass before the tag: a published version of a Go
+   module cannot be changed or withdrawn.
 3. Tag `vX.Y.Z` on `main` and push it. `release.yml` tags the adapters on the same commit, installs every module from
    `proxy.golang.org` and creates the GitHub release from the changelog section. Do not run `go get` for the version
    before the tag exists: the proxy caches "not found" for up to 30 minutes.
