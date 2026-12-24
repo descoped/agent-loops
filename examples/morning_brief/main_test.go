@@ -110,12 +110,20 @@ func TestMorningBriefEndToEndOffline(t *testing.T) {
 		t.Errorf("the invented story reached the brief:\n%s", text)
 	}
 
-	// The same day again: the saved brief, no stories fetched and no model called.
+	// The same day and interests again: the saved brief, no stories fetched and no model called.
 	cfg.Provider = &scriptedProvider{}
+	fetch := cfg.Stories
 	cfg.Stories = func(context.Context) ([]story, error) { return nil, errors.New("must not fetch") }
 	again, res, err := writeBrief(context.Background(), cfg)
 	if err != nil || again != text || res.StopReason != agentloops.StopShortCircuited || res.Usage.TotalTokens() != 0 {
 		t.Fatalf("second run = %s, %d tokens, err %v", res.StopReason, res.Usage.TotalTokens(), err)
+	}
+
+	// Other interests on the same day: a new brief.
+	cfg.Interests, cfg.Stories = "Astronomy", fetch
+	cfg.Provider = &scriptedProvider{answers: []string{thinking, goodPicks}}
+	if _, res, err = writeBrief(context.Background(), cfg); err != nil || res.StopReason != agentloops.StopCompleted {
+		t.Fatalf("other interests = %s, err %v", res.StopReason, err)
 	}
 }
 

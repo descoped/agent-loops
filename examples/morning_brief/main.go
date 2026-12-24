@@ -11,7 +11,11 @@
 // The key comes from ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY, or else from llm-client's secrets directory:
 // a file such as anthropic-api-key in LLM_CLIENT_SECRETS_DIR (default ~/.config/llm-client/secrets).
 //
-// The exit code is the run's StopReason.ExitCode(): 0 for a brief, also one saved earlier the same day.
+// Briefs and traces are saved in the --state directory (default: agent-loops/morning-brief in the user cache directory).
+// There is one brief per day and set of interests: running again prints the saved one, and --state with another directory
+// writes a new one. A file named KILL in that directory stops the run.
+//
+// The exit code is the run's StopReason.ExitCode(): 0 for a brief, new or saved, and 3 when the kill switch is set.
 package main
 
 import (

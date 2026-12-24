@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -26,8 +27,8 @@ const (
 
 type briefConfig struct {
 	StateDir  string
-	Date      string // one brief per date
-	Interests string
+	Date      string
+	Interests string // one brief per date and interests
 	Provider  llmclient.Provider
 	Model     string
 	Stories   func(context.Context) ([]story, error)
@@ -69,10 +70,12 @@ func picksSchema() *agentloops.ArtifactSchema {
 }
 
 // writeBrief returns today's brief. The model only chooses stories and says why; ordinary code fetches the stories,
-// checks every choice and writes the titles and links. A second run on the same date returns the saved brief without a
-// model call.
+// checks every choice and writes the titles and links. A second run with the same date and interests returns the saved
+// brief without a model call. Two runs at the same moment both call the model, and only the first one saves;
+// lifecycle.ClaimRun prevents that where runs can overlap.
 func writeBrief(ctx context.Context, cfg briefConfig) (string, agentloops.RunResult, error) {
-	runID := "morning-brief-" + cfg.Date
+	name := fmt.Sprintf("%s-%.4x", cfg.Date, sha256.Sum256([]byte(cfg.Interests)))
+	runID := "morning-brief-" + name
 	fail := func(err error) (string, agentloops.RunResult, error) {
 		return "", agentloops.RunResult{RunID: runID, StopReason: agentloops.StopError}, err
 	}
@@ -80,7 +83,7 @@ func writeBrief(ctx context.Context, cfg briefConfig) (string, agentloops.RunRes
 	if err != nil {
 		return fail(err)
 	}
-	key := "briefs/" + cfg.Date + ".txt"
+	key := "briefs/" + name + ".txt"
 	saved, err := state.Load(ctx, key)
 	if err == nil {
 		return string(saved.Content), agentloops.RunResult{RunID: runID, StopReason: agentloops.StopShortCircuited}, nil
@@ -104,7 +107,7 @@ func writeBrief(ctx context.Context, cfg briefConfig) (string, agentloops.RunRes
 	if err != nil {
 		return fail(err)
 	}
-	trace, err := store.NewJSONLTraceSink(filepath.Join(cfg.StateDir, "trace-"+cfg.Date+".jsonl"))
+	trace, err := store.NewJSONLTraceSink(filepath.Join(cfg.StateDir, "trace-"+name+".jsonl"))
 	if err != nil {
 		return fail(err)
 	}

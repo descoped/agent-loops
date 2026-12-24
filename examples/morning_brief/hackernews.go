@@ -27,6 +27,7 @@ type story struct {
 }
 
 // fetchFrontPage reads the Hacker News front page from its public search API, which needs no key.
+// It is host code with a fixed address. A tool that lets a model choose the address must use tools/http instead.
 func fetchFrontPage(ctx context.Context, address string) ([]story, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
