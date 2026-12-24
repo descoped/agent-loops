@@ -392,3 +392,46 @@ func TestTraceSinkSegmentedFlushAndFactStoreShards(t *testing.T) {
 		t.Fatalf("Query IDs=[f2] got %+v err=%v", gotID, err)
 	}
 }
+
+// lostResponseClient commits the first PutObject and then reports a transport error.
+type lostResponseClient struct {
+	*awss3.Client
+	lost bool
+}
+
+func (c *lostResponseClient) PutObject(ctx context.Context, in *awss3.PutObjectInput, opts ...func(*awss3.Options)) (*awss3.PutObjectOutput, error) {
+	out, err := c.Client.PutObject(ctx, in, opts...)
+	if err == nil && !c.lost {
+		c.lost = true
+		return nil, errors.New("connection reset")
+	}
+	return out, err
+}
+
+func TestTraceSinkAdvancesAfterLostFlushResponse(t *testing.T) {
+	f, cli := newFakeS3(t)
+	ctx := context.Background()
+	sink, err := s3adapter.NewTraceSink(&lostResponseClient{Client: cli}, "test-bucket", "run-lost", s3adapter.WithSegmentEvents(1))
+	if err != nil {
+		t.Fatalf("NewTraceSink: %v", err)
+	}
+	if err := sink.Emit(ctx, agentloops.TraceEvent{RunID: "run-lost", TurnIndex: 0}); err == nil {
+		t.Fatal("expected the lost response to surface as an error")
+	}
+	if err := sink.Emit(ctx, agentloops.TraceEvent{RunID: "run-lost", TurnIndex: 1}); err != nil {
+		t.Fatalf("Emit after a lost response should go on to the next part: %v", err)
+	}
+	if err := sink.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.objs) != 2 {
+		t.Fatalf("expected 2 trace segments, got %d", len(f.objs))
+	}
+	for key, obj := range f.objs {
+		if strings.HasSuffix(key, "-part-000002.jsonl") && bytes.Count(obj.data, []byte("\n")) != 2 {
+			t.Fatalf("expected part 2 to hold the retained and the new event, got %q", obj.data)
+		}
+	}
+}

@@ -414,24 +414,33 @@ func (t *TraceSink) Close(ctx context.Context) error {
 }
 
 func (t *TraceSink) flushLocked(ctx context.Context) error {
-	nextPart := t.part + 1
-	key := fmt.Sprintf("%s/%s-part-%06d.jsonl", t.keyPrefix, t.nonce, nextPart)
 	payload := bytes.Clone(t.buf.Bytes())
-	_, err := t.client.PutObject(ctx, &awss3.PutObjectInput{
-		Bucket:        aws.String(t.bucket),
-		Key:           aws.String(key),
-		Body:          bytes.NewReader(payload),
-		ContentLength: aws.Int64(int64(len(payload))),
-		ContentType:   aws.String("application/x-ndjson"),
-		IfNoneMatch:   aws.String("*"),
-	})
-	if err != nil {
-		return fmt.Errorf("s3 flush trace segment %q: %w", key, err)
+	for attempt := range 2 {
+		nextPart := t.part + 1
+		key := fmt.Sprintf("%s/%s-part-%06d.jsonl", t.keyPrefix, t.nonce, nextPart)
+		_, err := t.client.PutObject(ctx, &awss3.PutObjectInput{
+			Bucket:        aws.String(t.bucket),
+			Key:           aws.String(key),
+			Body:          bytes.NewReader(payload),
+			ContentLength: aws.Int64(int64(len(payload))),
+			ContentType:   aws.String("application/x-ndjson"),
+			IfNoneMatch:   aws.String("*"),
+		})
+		if apiErr, ok := errors.AsType[smithy.APIError](err); ok && attempt == 0 && apiErr.ErrorCode() == "PreconditionFailed" {
+			// The nonce makes the key this sink's own: an earlier flush was committed on S3 and its
+			// response was lost. Go on to the next part; events of the lost flush may be written twice.
+			t.part = nextPart
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("s3 flush trace segment %q: %w", key, err)
+		}
+		t.part = nextPart
+		t.buf.Reset()
+		t.events = 0
+		return nil
 	}
-	t.part = nextPart
-	t.buf.Reset()
-	t.events = 0
-	return nil
+	return errors.New("s3 flush trace segment: retry exhausted")
 }
 
 // FactStore implements agentloops.FactStore using sharded create-only JSONL objects

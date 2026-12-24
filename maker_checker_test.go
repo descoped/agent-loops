@@ -500,3 +500,33 @@ func TestRunVerifiedWebSearchCapPreservesCheckerTurn(t *testing.T) {
 		t.Fatalf("expected checker to run 2 turns, got %d", len(oai.reqs))
 	}
 }
+
+type passingVerifier struct{}
+
+func (passingVerifier) Name() string { return "passing" }
+func (passingVerifier) Verify(context.Context, agentloops.Artifact, agentloops.FactReader) (agentloops.Verdict, error) {
+	return agentloops.Verdict{Passed: true}, nil
+}
+
+func TestRunVerifiedReturnsMakerContainerID(t *testing.T) {
+	prov := newStubProvider("ant", llmclient.ProviderKindAnthropic)
+	prov.handler = func(_ context.Context, req llmclient.LlmRequest, _ int) (*llmclient.LlmResponse, error) {
+		return &llmclient.LlmResponse{
+			Content: []llmclient.ContentBlock{
+				llmclient.ProviderToolBlock{Provider: "anthropic", Data: map[string]any{"container": map[string]any{"id": "cnt-1"}}},
+				llmclient.TextBlock{Text: "done"},
+			},
+			FinishReason: llmclient.FinishReasonEndTurn{}, ModelID: req.Model,
+		}, nil
+	}
+	res := agentloops.RunVerified(context.Background(), agentloops.VerifiedConfig{
+		Maker: agentloops.LoopConfig{
+			SingleProvider: prov, TurnSelector: agentloops.StaticTurn("claude-sonnet-4-6", 64),
+			ProviderTools: []llmclient.ProviderTool{llmclient.CodeExecutionTool{}}, Budget: agentloops.Budget{MaxTurns: 2},
+		},
+		Verifiers: []agentloops.Verifier{passingVerifier{}},
+	}, agentloops.RunRequest{RunID: "run-cnt", Prompt: agentloops.Prompt{Task: "run code"}})
+	if res.StopReason != agentloops.StopCompleted || res.ContainerID != "cnt-1" {
+		t.Fatalf("expected completed with ContainerID=cnt-1, got stop=%s cid=%q err=%v", res.StopReason, res.ContainerID, res.Err)
+	}
+}

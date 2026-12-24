@@ -92,6 +92,9 @@ func NewRouterFromProviders(cfg RouterConfig, providers map[string]llmclient.Pro
 		if providers[p.ID()] == nil {
 			return nil, fmt.Errorf("missing provider for profile %q", p.ID())
 		}
+		if got := providers[p.ID()].Kind(); got != p.Kind() {
+			return nil, fmt.Errorf("profile %q is of kind %q but its provider is of kind %q", p.ID(), p.Kind(), got)
+		}
 		r.providers[p.ID()] = providers[p.ID()]
 	}
 	if err := r.validateStartup(); err != nil {

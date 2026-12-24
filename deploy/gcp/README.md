@@ -11,7 +11,7 @@ Reference blueprints for running `agent-loops` at **$0 idle cost** on Google Clo
 - **LLM Authentication:**
   - **Vertex AI (`gemini-*`):** Service Account Workload Identity / GCE metadata server via `adapters/gcpauth.NewRefreshingVertexProvider`, automatically rotating 1-hour OAuth2 tokens while preserving shared `AimdLimiter`, `ResilientRetry`, `Observer`, and `TraceContext`.
   - **Anthropic / OpenAI:** Mounted read-only from Google Secret Manager as Cloud Run Jobs secret volume mounts or environment variables (never baked into images or plain config files).
-- **Observability:** Wire `adapters/otel` (`NewSpanStarter` + `TraceContext()` + `llm-client/otel/go`) to Google Cloud Trace / Cloud Monitoring OTLP (`telemetry.googleapis.com`) or Grafana Cloud, flushing via `context.WithoutCancel(ctx)` before exit.
+- **Observability:** Wire `adapters/otel` (`New`, then `SpanStarter()`, `Observer()` and `TraceContext()`) to Google Cloud Trace / Cloud Monitoring OTLP (`telemetry.googleapis.com`) or Grafana Cloud, flushing via `context.WithoutCancel(ctx)` before exit.
 
 ## Least-Privilege IAM Boundary (Immutable Kill Switch)
 
