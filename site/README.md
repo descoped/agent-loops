@@ -7,14 +7,20 @@ server.
 ```sh
 cd site
 pnpm install
-pnpm dev          # http://localhost:3000, restart after editing docs/ or content/
-pnpm build        # the whole site as static files in out/, plus the Pagefind search index
-pnpm check-links  # every link of out/ leads to a page, a heading or a file of the repository that exists
+pnpm dev           # http://localhost:3000, restart after editing docs/ or content/
+pnpm build         # the whole site as static files in out/, plus the Pagefind search index
+pnpm check-links   # every link of out/ leads to a page, a heading or a file of the repository that exists
+pnpm check:screens # layout, menu and search on phones, tablets and desktops
 ```
 
+`pnpm check:screens` tests the files in `out/` in portrait and landscape, in WebKit (the engine of Safari) and Chromium.
+Install the browsers once with `pnpm exec playwright-core install --only-shell chromium webkit`. `pnpm check:screens
+<directory>` also writes screenshots.
+
 The build reads the Markdown files as they are in the working tree. `.github/workflows/pages.yml` builds the site, checks
-its links and publishes it when `docs/`, `site/` or the workflow changes on `main`. On a pull request it runs only for an
-update of the site's packages, so run `pnpm build` and `pnpm check-links` before a change is merged.
+its links and its layout, and publishes it when `docs/`, `site/` or the workflow changes on `main`. On a pull request it
+runs only for an update of the site's packages, so run `pnpm build`, `pnpm check-links` and `pnpm check:screens` before a
+change is merged.
 
 ## Where the pages come from
 

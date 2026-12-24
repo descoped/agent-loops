@@ -7,8 +7,16 @@
   "scripts": {
     "dev": "next dev --port 3000",
     "build": "next build && pagefind --site out",
-    "check-links": "node scripts/check-links.mjs"
+    "check-links": "node scripts/check-links.mjs",
+    "check:screens": "node scripts/check-screens.mjs"
   },
+  "browserslist": [
+    "chrome 111",
+    "edge 111",
+    "firefox 111",
+    "safari 16.4",
+    "ios_saf 16.4"
+  ],
   "dependencies": {
     "@krantho/config": "^1.1.4",
     "@krantho/schema": "^1.1.4",
@@ -29,6 +37,7 @@
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "pagefind": "^1.6.0",
+    "playwright-core": "1.66.1",
     "typescript": "^6.0.3"
   }
 }

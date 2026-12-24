@@ -20,7 +20,8 @@
   --radius-md: 10px;
   --width-content: 90rem;
   --width-prose: 46rem;
-  --gutter: clamp(1rem, 0.5rem + 2vw, 2rem);
+  /* At least the notch of a phone in landscape; the same on both sides */
+  --gutter: max(clamp(1rem, 0.5rem + 2vw, 2rem), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
   --header-height: 4rem;
   --duration-fast: 150ms;
 
@@ -159,13 +160,17 @@ a {
 }
 
 .header-nav {
+  align-items: center;
   display: flex;
   gap: var(--space-4);
 }
 
 .header-nav a {
+  align-items: center;
   color: var(--color-text-muted);
+  display: inline-flex;
   font-size: var(--text-sm);
+  min-height: 2.75rem;
   text-decoration: none;
 }
 
@@ -196,11 +201,14 @@ a {
   width: 2.5rem;
 }
 
-.github:hover,
-.icon-button:hover,
-.menu-button:hover {
-  background: var(--color-sunken);
-  color: var(--color-text);
+/* Not on a touch screen, where the hover style of a tapped button stays */
+@media (hover: hover) {
+  .github:hover,
+  .icon-button:hover,
+  .menu-button:hover {
+    background: var(--color-sunken);
+    color: var(--color-text);
+  }
 }
 
 /* Shown on a narrow screen only */
@@ -1368,7 +1376,7 @@ html:has(.figure-dialog[open]) {
   justify-content: space-between;
   margin: 0 auto;
   max-width: var(--width-content);
-  padding: var(--space-6) var(--gutter);
+  padding: var(--space-6) var(--gutter) calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
 }
 
 .site-footer a {
@@ -1397,8 +1405,36 @@ html:has(.figure-dialog[open]) {
   }
 }
 
-/* A phone or a narrow window: one column, the sidebar behind the menu button */
-@media (max-width: 48rem) {
+/* A touch screen: no keyboard shortcuts, and no text under 16 px in a form field, which makes Safari zoom in */
+@media (pointer: coarse) {
+  .search-button-key,
+  .search-keys {
+    display: none;
+  }
+
+  .search-filter select {
+    font-size: 1rem;
+  }
+}
+
+/* A tablet: neither the text nor the key of search is shown, so the icon is centred */
+@media (max-width: 64rem) and (pointer: coarse) {
+  .search-button {
+    justify-content: center;
+    padding: 0;
+    width: 2.5rem;
+  }
+}
+
+/* A phone in landscape is wide but low: a lower header */
+@media (max-height: 30rem) and (pointer: coarse) {
+  :root {
+    --header-height: 3.25rem;
+  }
+}
+
+/* A phone, portrait or landscape, or a narrow window: one column, the sidebar behind the menu button */
+@media (max-width: 48rem), (max-height: 30rem) and (pointer: coarse) {
   .header-nav {
     display: none;
   }
@@ -1414,8 +1450,10 @@ html:has(.figure-dialog[open]) {
     width: 2.5rem;
   }
 
-  .search-button:hover {
-    background: var(--color-sunken);
+  @media (hover: hover) {
+    .search-button:hover {
+      background: var(--color-sunken);
+    }
   }
 
   .search-button-text,
@@ -1438,7 +1476,7 @@ html:has(.figure-dialog[open]) {
     display: flex;
   }
 
-  /* Open, the header scrolls with the page: on a phone held sideways a sticky header with the links would leave
+  /* Open, the header scrolls with the page: on a phone in landscape a sticky header with the links would leave
      little height for the sidebar under it */
   .menu-open .site-header {
     position: static;
@@ -1449,6 +1487,7 @@ html:has(.figure-dialog[open]) {
     flex-wrap: wrap;
     height: auto;
     min-height: var(--header-height);
+    row-gap: 0;
   }
 
   .menu-open .header-actions {
@@ -1456,6 +1495,7 @@ html:has(.figure-dialog[open]) {
   }
 
   .menu-open .header-nav {
+    align-items: stretch;
     display: flex;
     flex-basis: 100%;
     flex-direction: column;

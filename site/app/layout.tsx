@@ -21,6 +21,8 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
+  // The page reaches the edges of a screen with a notch; --gutter keeps the content clear of it
+  viewportFit: 'cover',
   themeColor: [
     { media: '(prefers-color-scheme: light)', color: '#fafbf9' },
     { media: '(prefers-color-scheme: dark)', color: '#0f1417' },
