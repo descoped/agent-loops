@@ -53,6 +53,10 @@ func TestParseLoopDataAndTurnSchedule(t *testing.T) {
 	if _, err := schedule.ParseLoopData([]byte(badReserve)); err == nil {
 		t.Fatal("expected error when checker_reserve.tokens >= max_total_tokens")
 	}
+	// An unknown phase never matches a turn, so it is rejected.
+	if _, err := schedule.ParseLoopData([]byte(`{"name":"x","budget":{"max_turns":2},"turn_schedule":{"default_role":"maker","rules":[{"phase":"revison"}]}}`)); err == nil || !strings.Contains(err.Error(), "unknown phase") {
+		t.Fatalf("expected unknown phase error, got %v", err)
+	}
 	// Empty default_role and invalid reasoning_effort rejected at decode time.
 	if _, err := schedule.ParseLoopData([]byte(`{"name":"x","budget":{"max_turns":2},"turn_schedule":{"default_role":""}}`)); err == nil {
 		t.Fatal("expected error when turn_schedule.default_role is empty")

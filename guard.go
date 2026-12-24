@@ -3,6 +3,7 @@ package agentloops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -180,20 +181,17 @@ func StartGuard(ctx context.Context, b Budget, ks KillSwitch) (context.Context, 
 	}
 	guardCtx, cancelCause := context.WithCancelCause(guardCtx)
 	var wg sync.WaitGroup
-	stopCh := make(chan struct{})
 	if ks != nil {
 		wg.Go(func() {
 			ticker := time.NewTicker(b.EffectiveKillSwitchPoll())
 			defer ticker.Stop()
 			for {
 				select {
-				case <-stopCh:
-					return
 				case <-guardCtx.Done():
 					return
 				case <-ticker.C:
-					if _, halted := CheckKillSwitch(guardCtx, ks); halted {
-						cancelCause(ErrKilled)
+					if st, halted := CheckKillSwitch(guardCtx, ks); halted {
+						cancelCause(fmt.Errorf("%w: %s", ErrKilled, st.Reason))
 						return
 					}
 				}
@@ -203,7 +201,6 @@ func StartGuard(ctx context.Context, b Budget, ks KillSwitch) (context.Context, 
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			close(stopCh)
 			cancelCause(nil)
 			wg.Wait()
 			cancelTimeout()

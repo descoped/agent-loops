@@ -114,6 +114,12 @@ func validateTurnSchedule(s TurnSchedule) error {
 		if r.ReasoningEffort != "" && !r.ReasoningEffort.IsValid() {
 			return fmt.Errorf("turn_schedule.rules[%d] has invalid reasoning_effort %q", i, r.ReasoningEffort)
 		}
+		switch r.Phase {
+		case "", agentloops.TurnPhaseInitial, agentloops.TurnPhaseToolFollowup, agentloops.TurnPhaseFinalize,
+			agentloops.TurnPhaseRevision, agentloops.TurnPhaseChecker:
+		default:
+			return fmt.Errorf("turn_schedule.rules[%d] has unknown phase %q", i, r.Phase)
+		}
 		if r.MinTurn != nil && r.MaxTurn != nil && *r.MinTurn > *r.MaxTurn {
 			return fmt.Errorf("turn_schedule.rules[%d] min_turn exceeds max_turn", i)
 		}
