@@ -166,6 +166,28 @@ func (s slowS3) PutObject(ctx context.Context, in *awss3.PutObjectInput, opts ..
 	return s.memS3.PutObject(ctx, in, opts...)
 }
 
+func TestRunMayUseTheFullLambdaTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, w := newTestWorker(t)
+		done := make(chan result, 1)
+		go func() {
+			out, err := w.handle(context.Background(), "run-1", event{RunKey: "key-1", Delay: agentloops.Duration(29 * time.Minute)})
+			if err != nil {
+				t.Errorf("long run: %v", err)
+			}
+			done <- out
+		}()
+		time.Sleep(28 * time.Minute)
+		dup, err := w.handle(context.Background(), "run-2", event{RunKey: "key-1"})
+		if err != nil || dup.StopReason != agentloops.StopShortCircuited {
+			t.Errorf("second run during the long run = %+v, err=%v", dup, err)
+		}
+		if out := <-done; out.StopReason != agentloops.StopCompleted {
+			t.Errorf("long run = %+v", out)
+		}
+	})
+}
+
 func TestInterruptedRunReleasesItsClaimBeforeTheLambdaDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := &memS3{objs: map[string][]byte{}}

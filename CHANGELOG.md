@@ -43,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moved host-only lifecycle helpers (`ClaimRun`, `ApprovalCheckpoint`, `HashArtifact`, `CheckResume`) into `lifecycle/` and declarative JSON turn scheduling (`LoopData`, `TurnSchedule`, `TurnRule`) into `schedule/`, exporting `Budget.Validate()` and reclaiming ~190 SLOC of root headroom while keeping the root module well under the 2,000-SLOC ceiling.
 
 ### Fixed
+- The AWS guide and workers follow the current Lambda limit of 30 minutes (it was 15). The smoke worker and `examples/aws_worker` no longer set a shorter wall-clock limit, and their claims outlast the longest run.
+- `runtime/awslambda`: an invocation with no more time left than the shutdown margin fails with `Runtime.TimeoutTooShort` and a log line that names both times. Before, a function timeout at or below the margin made every run end as `interrupted` without a reason.
 - `lifecycle`: a run that was interrupted, halted or failed no longer blocks its own retry. `ReleaseRun` gives up a claim and `CompleteRun` marks its key as completed for good; `ClaimRun` then returns the new `ErrCompleted`, which is also an `ErrClaimed`. Before, a retry within the claim's ttl was short-circuited as if the work were done, and a completed run was repeated after the ttl. A claim whose save succeeded but whose response was lost is recognized. The workers and examples end their claims.
 - The smoke worker and `examples/aws_worker` stop a run 15 seconds before the Lambda deadline instead of 5, so that a slow store does not keep an interrupted run from releasing its claim.
 - The smoke worker writes one log line per Lambda invocation, failures included. Lambda returns a handler error to the caller only.
