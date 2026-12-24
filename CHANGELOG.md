@@ -44,7 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - AWS guide and workers: support for the 30-minute Lambda timeout (previously 15 minutes). The smoke worker and `examples/aws_worker` set no `MaxWallClock`, and their claim TTL exceeds the maximum run duration.
-- `runtime/awslambda`: an invocation whose remaining time does not exceed the shutdown margin fails with `Runtime.TimeoutTooShort` and logs both durations. Previously, every run ended as `interrupted`.
+- `runtime/awslambda`: an invocation whose remaining time does not exceed the shutdown margin fails with `Runtime.TimeoutTooShort` and logs both durations. Previously, every run of such a function ended as `interrupted` without an error message.
 - `lifecycle`: `ReleaseRun` releases the claim of an incomplete run, and `CompleteRun` marks the key as completed permanently. `ClaimRun` returns the new `ErrCompleted`, which wraps `ErrClaimed`, for a completed key. Previously, a retry of an incomplete run was short-circuited until the claim expired, and a completed run was repeated after the TTL. `ClaimRun` also detects its own claim after a lost response. The workers and examples release or complete their claims.
 - The smoke worker and `examples/aws_worker` set a shutdown margin of 15 seconds (default: 5), enough to flush the trace and release the claim on slow storage.
 - The smoke worker logs the result or error of each Lambda invocation. Lambda does not log handler errors.
