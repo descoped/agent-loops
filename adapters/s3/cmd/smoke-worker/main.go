@@ -37,9 +37,9 @@ import (
 )
 
 const (
-	model    = "smoke-model"
-	claimTTL = 20 * time.Minute // longer than maxWall and the longest Lambda timeout
-	maxWall  = 15 * time.Minute
+	model = "smoke-model"
+	// The claim lasts for the run's delay plus this, so it cannot expire while the run is still working.
+	claimTTL = 20 * time.Minute
 	// Lambda freezes the process between invocations, and S3 closes the idle connection meanwhile. A write on such a
 	// connection fails with EOF, so a connection that was idle for longer than this is not used again.
 	idleConnTimeout = 5 * time.Second
@@ -137,7 +137,7 @@ func (w *worker) handle(ctx context.Context, runID string, ev event) (out result
 		return result{}, errors.New("delay must not be negative")
 	}
 	out = result{RunID: runID, RunKey: ev.RunKey}
-	claim, err := lifecycle.ClaimRun(ctx, w.state, ev.RunKey, runID, claimTTL, nil)
+	claim, err := lifecycle.ClaimRun(ctx, w.state, ev.RunKey, runID, claimTTL+ev.Delay.Std(), nil)
 	if err != nil {
 		if errors.Is(err, lifecycle.ErrClaimed) {
 			out.StopReason, out.Detail = agentloops.StopShortCircuited, err.Error()
@@ -169,7 +169,7 @@ func (w *worker) handle(ctx context.Context, runID string, ev event) (out result
 		KillSwitch:     w.kill,
 		TraceSink:      sink,
 		TraceRequired:  true,
-		Budget:         agentloops.Budget{MaxTurns: 1, MaxWallClock: agentloops.Duration(maxWall)},
+		Budget:         agentloops.Budget{MaxTurns: 1},
 	}, agentloops.RunRequest{
 		RunID:          runID,
 		IdempotencyKey: ev.RunKey,

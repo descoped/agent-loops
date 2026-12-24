@@ -134,7 +134,8 @@ func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (ou
 
 	// Idempotent CAS run claim prevents duplicate triggers from burning tokens.
 	// A completed run keeps its key for good; any other ending releases it for a retry.
-	claim, err := lifecycle.ClaimRun(ctx, w.stateStore, ev.RunKey, runID, 10*time.Minute, nil)
+	// The claim outlives the longest Lambda run (30 minutes), so no second run can start while this one works.
+	claim, err := lifecycle.ClaimRun(ctx, w.stateStore, ev.RunKey, runID, 35*time.Minute, nil)
 	if errors.Is(err, lifecycle.ErrClaimed) {
 		return workerOutput{RunKey: ev.RunKey, StopReason: agentloops.StopShortCircuited, Detail: err.Error()}, nil
 	}
@@ -171,7 +172,6 @@ func (w *worker) handleTask(ctx context.Context, runID string, ev taskEvent) (ou
 			MaxTurns:        2,
 			MaxOutputTokens: 256,
 			MaxTotalTokens:  4096,
-			MaxWallClock:    agentloops.Duration(30 * time.Second),
 		},
 	}, agentloops.RunRequest{
 		RunID:          runID,

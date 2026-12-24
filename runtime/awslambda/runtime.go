@@ -91,6 +91,8 @@ func WithAPI(hostPort string) Option {
 
 // WithShutdownMargin sets the buffer subtracted from Lambda-Runtime-Deadline-Ms
 // before cancelling the invocation context with agentloops.ErrInterrupted.
+// An invocation with no more time left than the margin fails with
+// Runtime.TimeoutTooShort and does not reach the handler.
 // A zero margin cancels at the exact Lambda deadline.
 func WithShutdownMargin(d time.Duration) Option {
 	return func(c *config) {
@@ -198,6 +200,18 @@ func Run(ctx context.Context, handler Handler, opts ...Option) error {
 				"PayloadTooLarge", fmt.Sprintf("invocation payload exceeded %d bytes", cfg.maxPayloadBytes))
 			if repErr != nil {
 				return repErr
+			}
+			continue
+		}
+
+		if remaining := time.Until(inv.Deadline); !inv.Deadline.IsZero() && remaining <= cfg.shutdownMargin {
+			// Every run would end as interrupted before it started. The handler cannot log this, so Run does.
+			msg := fmt.Sprintf("%s left before the Lambda deadline, not more than the shutdown margin of %s: raise the function timeout",
+				remaining.Round(time.Millisecond), cfg.shutdownMargin)
+			_, _ = fmt.Fprintf(os.Stderr, "awslambda: request %s: %s\n", inv.RequestID, msg)
+			if err := postRuntimeError(ctx, cfg, baseURL+"/invocation/"+url.PathEscape(inv.RequestID)+"/error",
+				"Runtime.TimeoutTooShort", msg); err != nil {
+				return err
 			}
 			continue
 		}

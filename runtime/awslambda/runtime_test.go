@@ -48,7 +48,7 @@ func TestRunSuccessErrorAndDeadlineInterrupt(t *testing.T) {
 			case 3:
 				// Deadline is within shutdown margin -> ctx must cancel immediately with ErrInterrupted.
 				w.Header().Set(hdrRequestID, "req-deadline-3")
-				w.Header().Set(hdrDeadlineMs, strconv.FormatInt(time.Now().Add(200*time.Millisecond).UnixMilli(), 10))
+				w.Header().Set(hdrDeadlineMs, strconv.FormatInt(time.Now().Add(5200*time.Millisecond).UnixMilli(), 10))
 				_, _ = w.Write([]byte(`{"task":"tight-deadline"}`))
 			default:
 				http.Error(w, "no more events", http.StatusInternalServerError)
@@ -235,5 +235,33 @@ func TestIsLambdaRuntimeAndWithSignalInterrupt(t *testing.T) {
 	reason, ok := agentloops.StopReasonFromContext(ctx)
 	if !ok || reason != agentloops.StopInterrupted {
 		t.Fatalf("StopReasonFromContext = (%q, %v), want (%q, true)", reason, ok, agentloops.StopInterrupted)
+	}
+}
+
+func TestRunRejectsTimeoutWithinShutdownMargin(t *testing.T) {
+	var errType, body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/invocation/next") {
+			w.Header().Set(hdrRequestID, "req-1")
+			w.Header().Set(hdrDeadlineMs, strconv.FormatInt(time.Now().Add(10*time.Second).UnixMilli(), 10))
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		errType, body = r.Header.Get(hdrErrorType), string(raw)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	called := false
+	err := Run(context.Background(), func(context.Context, Invocation) ([]byte, error) {
+		called = true
+		return nil, nil
+	}, WithAPI(strings.TrimPrefix(srv.URL, "http://")), WithShutdownMargin(15*time.Second), WithMaxInvocations(1))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if called || errType != "Runtime.TimeoutTooShort" || !strings.Contains(body, "raise the function timeout") {
+		t.Fatalf("handler called=%v, error type=%q, body=%s", called, errType, body)
 	}
 }
