@@ -77,10 +77,10 @@ GOWORK=off go test -tags=integration -v -race ./...
 ```
 
 3. To verify a least-privilege Agent role built from `iam-agent-policy.json` (which must NOT be able to write `control/KILLSWITCH`), run with `AGENT_LOOPS_S3_TEST_SKIP_KILLSWITCH_WRITE=true` and `AGENT_LOOPS_S3_TEST_EXACT_PREFIX=true` (matching `YOUR_PREFIX` in the IAM policy, or grant `it-smoke/*` in the scratch policy). Because the Agent role intentionally lacks `s3:DeleteObject`, clean up scratch objects afterward with a privileged principal or a bucket lifecycle rule. This check explicitly verifies against real AWS S3 that:
-   - absent `control/KILLSWITCH` returns `Halted=false` (`404 NoSuchKey`, not `403 AccessDenied` — confirm on your AWS account before production rollout), and
+   - absent `control/KILLSWITCH` returns `Halted=false` (`404 NoSuchKey`, not `403 AccessDenied`), and
    - `PutObject` on `control/KILLSWITCH` fails specifically with AWS error code `AccessDenied`.
 
-   If an absent object returns `403`, S3 did not match the `s3:prefix` condition for `GetObject`: the kill switch stops every run, and loading a missing `state/` document fails. Then allow `s3:ListBucket` on the bucket without the condition (the agent can list key names in the whole bucket, so give it a bucket of its own) and run the check again.
+   S3 evaluates the `s3:prefix` condition against the key of a `GetObject`, so every prefix the agent reads must be in it. If an absent object returns `403`, its prefix is missing: the kill switch stops every run, and loading a missing `state/` document fails. Add the prefix and run the check again.
 
 ### Lambda and ECS Fargate with the smoke worker
 
@@ -110,7 +110,14 @@ A claim lasts 20 minutes; use a new key for each check. After an interrupted run
 
 ## 3. Production Wiring Checklist
 
-- **S3 client CAS setting:** Construct `*s3.Client` with `o.RetryMaxAttempts = 1` when pairing `adapters/s3.StateStore` with `lifecycle.ClaimRun` so a lost HTTP response on a succeeded conditional write is not retried into a false `412` conflict.
+- **S3 client:** Keep the SDK's default retries. `adapters/s3` makes one attempt for `StateStore.Save` and `FactStore.Append` itself, so a lost HTTP response on a succeeded conditional write is not retried into a false `412` conflict, and reads such as the kill switch check may retry.
+- **Idle connections on Lambda:** Lambda freezes the process between invocations, and S3 closes the idle connection meanwhile. The next write on it fails with `EOF`. Give the client an `IdleConnTimeout` of a few seconds, as `adapters/s3/cmd/smoke-worker` does:
+  ```go
+  // awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+  cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithHTTPClient(
+  	awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) { tr.IdleConnTimeout = 5 * time.Second }),
+  ))
+  ```
 - **ECS Fargate Spot ($0 idle, zero NAT Gateway):**
   - Run tasks on demand via EventBridge Scheduler in a public subnet with `assignPublicIp=ENABLED` (avoids ~$32/mo NAT Gateway idle cost) and a restricted outbound-only security group.
   - Wire `awslambda.WithSignalInterrupt(context.Background())` so Fargate's `SIGTERM` (up to 120 s Spot warning) stops cleanly with `StopInterrupted` (exit code `6`) and flushes `TraceSink` + OTel exporters via `context.WithoutCancel(ctx)`.
@@ -120,6 +127,7 @@ A claim lasts 20 minutes; use a new key for each check. After an interrupted run
   - `runtime/awslambda.Run` subtracts `DefaultShutdownMargin` (5 s) from `Lambda-Runtime-Deadline-Ms` and cancels with `agentloops.ErrInterrupted` so traces and OTel metrics flush before Lambda freezes the sandbox.
 - **Secrets:** Inject LLM API keys (Anthropic, OpenAI, Gemini) via ECS Task Definition `secrets` (AWS Secrets Manager / SSM Parameter Store) or Lambda environment/extension — zero AWS Secrets Manager SDK in Go code. Note that AWS Bedrock is not currently a wire adapter in `descoped/llm-client`.
 - **Observability:** Wire `adapters/otel` (`New`, then `SpanStarter()`, `Observer()` and `TraceContext()`) to AWS ADOT Collector, CloudWatch OTLP, or Grafana Cloud, and flush with `Shutdown(flushCtx)` / `ForceFlush(flushCtx)` before exit.
+- **Expiry rules:** Never let a lifecycle rule cover `control/` or `state/`. It would delete `control/KILLSWITCH`, which starts the loops again, and the claims and checkpoints.
 - **Emergency Kill Switch:** Activate from the operator role with:
   ```bash
   printf 'maintenance pause' | aws s3 cp - s3://YOUR_BUCKET_NAME/YOUR_PREFIX/control/KILLSWITCH

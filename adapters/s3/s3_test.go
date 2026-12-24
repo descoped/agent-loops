@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	agentloops "github.com/descoped/agent-loops"
 	s3adapter "github.com/descoped/agent-loops/adapters/s3"
@@ -433,5 +434,56 @@ func TestTraceSinkAdvancesAfterLostFlushResponse(t *testing.T) {
 		if strings.HasSuffix(key, "-part-000002.jsonl") && bytes.Count(obj.data, []byte("\n")) != 2 {
 			t.Fatalf("expected part 2 to hold the retained and the new event, got %q", obj.data)
 		}
+	}
+}
+
+func TestOnlyConditionalWritesSkipClientRetries(t *testing.T) {
+	var puts, gets atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			puts.Add(1)
+			writeS3Error(w, http.StatusInternalServerError, "InternalError", "try again")
+			return
+		}
+		if gets.Add(1) == 1 {
+			writeS3Error(w, http.StatusInternalServerError, "InternalError", "try again")
+			return
+		}
+		writeS3Error(w, http.StatusNotFound, "NoSuchKey", "absent")
+	}))
+	defer srv.Close()
+	cli := awss3.New(awss3.Options{
+		Region:       "us-east-1",
+		BaseEndpoint: aws.String(srv.URL),
+		UsePathStyle: true,
+		Credentials:  aws.AnonymousCredentials{},
+		Retryer: retry.NewStandard(func(o *retry.StandardOptions) {
+			o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+		}),
+	})
+	ctx := context.Background()
+
+	state, err := s3adapter.NewStateStore(cli, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.Save(ctx, agentloops.Document{Key: "runs/a", Content: []byte("x")}); err == nil || puts.Load() != 1 {
+		t.Fatalf("Save: err=%v after %d attempts, want an error after 1", err, puts.Load())
+	}
+	facts, err := s3adapter.NewFactStore(cli, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	puts.Store(0)
+	if err := facts.Append(ctx, agentloops.Fact{ID: "f"}); err == nil || puts.Load() != 1 {
+		t.Fatalf("Append: err=%v after %d attempts, want an error after 1", err, puts.Load())
+	}
+	// One failed read must not halt a run.
+	ks, err := s3adapter.NewKillSwitch(cli, "b", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := ks.Check(ctx); err != nil || st.Halted || gets.Load() != 2 {
+		t.Fatalf("Check = %+v, %v after %d attempts, want running after 2", st, err, gets.Load())
 	}
 }

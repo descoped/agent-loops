@@ -21,10 +21,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	agentloops "github.com/descoped/agent-loops"
@@ -38,6 +40,9 @@ const (
 	model    = "smoke-model"
 	claimTTL = 20 * time.Minute // longer than maxWall and the longest Lambda timeout
 	maxWall  = 15 * time.Minute
+	// Lambda freezes the process between invocations, and S3 closes the idle connection meanwhile. A write on such a
+	// connection fails with EOF, so a connection that was idle for longer than this is not used again.
+	idleConnTimeout = 5 * time.Second
 )
 
 type event struct {
@@ -181,14 +186,13 @@ func newWorkerFromEnv(ctx context.Context) (*worker, error) {
 	if bucket == "" {
 		return nil, errors.New("AGENT_LOOPS_S3_BUCKET is required")
 	}
-	cfg, err := awsconfig.LoadDefaultConfig(ctx)
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithHTTPClient(
+		awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) { tr.IdleConnTimeout = idleConnTimeout }),
+	))
 	if err != nil {
 		return nil, fmt.Errorf("load AWS config: %w", err)
 	}
 	client := awss3.NewFromConfig(cfg, func(o *awss3.Options) {
-		// One attempt: a retry after a lost response would turn a successful
-		// conditional write into a 412 conflict.
-		o.RetryMaxAttempts = 1
 		o.UsePathStyle = os.Getenv("AGENT_LOOPS_S3_PATH_STYLE") == "true"
 		if endpoint := os.Getenv("AGENT_LOOPS_S3_ENDPOINT"); endpoint != "" {
 			o.BaseEndpoint = aws.String(endpoint)
