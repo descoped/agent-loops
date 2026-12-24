@@ -1,0 +1,12 @@
+{
+  "hits": [
+    {"objectID": "101", "title": "A tour of the new Go garbage collector", "url": "https://go.example.com/gc-tour", "points": 412, "num_comments": 96},
+    {"objectID": "102", "title": "Why our cat photo site moved to a mainframe", "url": "https://cats.example.com/mainframe", "points": 380, "num_comments": 210},
+    {"objectID": "103", "title": "Exactly-once delivery is still a lie", "url": "https://queues.example.org/exactly-once", "points": 295, "num_comments": 143},
+    {"objectID": "104", "title": "Ask HN: How do you test your AI agents?", "points": 188, "num_comments": 167},
+    {"objectID": "105", "title": "SQLite as a document database", "url": "https://db.example.net/sqlite-documents", "points": 176, "num_comments": 58},
+    {"objectID": "106", "title": "The history of the paper clip", "url": "https://history.example.com/paper-clip", "points": 150, "num_comments": 41},
+    {"objectID": "107", "title": "A debugger that runs backwards", "url": "https://tools.example.org/backwards", "points": 133, "num_comments": 37},
+    {"objectID": "108", "title": "Restoring a 1970s synthesizer", "url": "https://music.example.net/synth", "points": 97, "num_comments": 12}
+  ]
+}
