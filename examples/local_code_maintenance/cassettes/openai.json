@@ -1,12 +1,12 @@
 {
   "scenario": "local-code-maintenance-openai",
   "capabilities": [
-    "structured_outputs",
-    "tool_use"
+    "tool_use",
+    "structured_outputs"
   ],
   "entries": [
     {
-      "request_digest": "c3e6359ff2b722fea44bc86e657270453276a285658d126335a8f9ef6f57ab03",
+      "request_digest": "702e15b36c9541b7ef59e040d43111fa9a6975ba8c6178d80dc4753fe9cb8d42",
       "response": {
         "content": [
           {
@@ -21,14 +21,13 @@
         },
         "usage": {
           "input_tokens": 220,
-          "output_tokens": 22,
-          "cached_tokens": 0
+          "output_tokens": 22
         },
         "model_id": "gpt-5.4"
       }
     },
     {
-      "request_digest": "d2b7354dc65f62ba3505634647569e23e1e1f60b94d2ed9ef09bfd0fb3ad2625",
+      "request_digest": "6505222257e84a8f39df98d483f46196a09f7417e09cd768bf63a15f344cd62b",
       "response": {
         "content": [
           {
@@ -41,14 +40,13 @@
         },
         "usage": {
           "input_tokens": 310,
-          "output_tokens": 26,
-          "cached_tokens": 0
+          "output_tokens": 26
         },
         "model_id": "gpt-5.4"
       }
     },
     {
-      "request_digest": "31ce1b5e6322f6773c0161ed5bf09c7ca102085b6cdfe49cace268b42becff53",
+      "request_digest": "d55e6dedbdeac345ee684ad3adc060c4b83a2ed801f1b95038098a4279cdd77f",
       "response": {
         "content": [
           {
@@ -61,8 +59,7 @@
         },
         "usage": {
           "input_tokens": 350,
-          "output_tokens": 36,
-          "cached_tokens": 0
+          "output_tokens": 36
         },
         "model_id": "gpt-5.4",
         "upstream_route": {

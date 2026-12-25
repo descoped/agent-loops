@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	agentloops "github.com/descoped/agent-loops"
 	llmclient "github.com/descoped/llm-client/go"
@@ -571,7 +572,7 @@ func TestLoopToolResilienceSequentialTruncationAndInfraError(t *testing.T) {
 				}
 				order = append(order, "big_tool")
 				inFlight.Add(-1)
-				return agentloops.ToolOutput{Content: strings.Repeat("A", 200)}, nil
+				return agentloops.ToolOutput{Content: "HEAD" + strings.Repeat("æ", 96) + "TAIL"}, nil
 			},
 		}
 
@@ -579,7 +580,7 @@ func TestLoopToolResilienceSequentialTruncationAndInfraError(t *testing.T) {
 			SingleProvider: prov,
 			TurnSelector:   agentloops.StaticTurn("m1", 128),
 			Tools:          []agentloops.Tool{strictTool, domErrTool, bigTool},
-			Budget:         agentloops.Budget{MaxTurns: 4, MaxToolOutputBytes: 40},
+			Budget:         agentloops.Budget{MaxTurns: 4, MaxToolOutputBytes: 80},
 		}, agentloops.RunRequest{RunID: "run-tools", Prompt: agentloops.Prompt{Task: "run tools"}})
 
 		if res.StopReason != agentloops.StopCompleted || res.Artifact.Content != "recovered" {
@@ -601,8 +602,10 @@ func TestLoopToolResilienceSequentialTruncationAndInfraError(t *testing.T) {
 			}
 		}
 		bigBlock := toolMsg.Content[4].(llmclient.ToolResultBlock)
-		if bigBlock.IsError || len(bigBlock.Output) > 40 || !strings.HasSuffix(bigBlock.Output, "\n...[truncated]") {
-			t.Fatalf("expected truncated output <= 40 bytes with marker, got %q (len=%d)", bigBlock.Output, len(bigBlock.Output))
+		const bigMarker = "\n...[truncated: 200 bytes in total]...\n"
+		if bigBlock.IsError || len(bigBlock.Output) > 80 || !strings.Contains(bigBlock.Output, bigMarker) ||
+			!strings.HasPrefix(bigBlock.Output, "HEAD") || !strings.HasSuffix(bigBlock.Output, "TAIL") || !utf8.ValidString(bigBlock.Output) {
+			t.Fatalf("expected head, marker and tail in <= 80 bytes, got %q (len=%d)", bigBlock.Output, len(bigBlock.Output))
 		}
 	})
 

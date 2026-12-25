@@ -3,9 +3,11 @@ package git_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -282,6 +284,28 @@ func TestGitInspectToolsHappyPathAndSecurity(t *testing.T) {
 		t.Fatalf("unexpected unstaged diff:\n%s", res.Output)
 	}
 
+	// An unstaged git_diff lists untracked files, limited to the path when there is one.
+	for args, want := range map[string][]string{
+		`{}`:                        {"nested/new.txt"},
+		`{"path":"nested"}`:         {"nested/new.txt"},
+		`{"path":"nested/new.txt"}`: {"nested/new.txt"},
+		`{"path":"a.txt"}`:          nil,
+		`{"staged":true}`:           nil,
+	} {
+		if d := gitDiff(t, diffTool, args); !slices.Equal(d.Untracked, want) || d.UntrackedTruncated {
+			t.Fatalf("git_diff %s untracked = %v (truncated=%v), want %v", args, d.Untracked, d.UntrackedTruncated, want)
+		}
+	}
+
+	// A set opened on a subdirectory names untracked files from the top of the repository, as the diff does.
+	subSet, err := git.NewReadOnlyTools(filepath.Join(repo, "nested"), true)
+	if err != nil {
+		t.Fatalf("NewReadOnlyTools nested: %v", err)
+	}
+	if d := gitDiff(t, toolByName(t, subSet.Tools(), "git_diff"), `{}`); !slices.Equal(d.Untracked, []string{"nested/new.txt"}) {
+		t.Fatalf("git_diff from a subdirectory: untracked = %v", d.Untracked)
+	}
+
 	// git_diff staged shows b.txt staged change.
 	out, err = diffTool.Execute(ctx, json.RawMessage(`{"staged":true,"path":"b.txt"}`))
 	if err != nil || out.IsError {
@@ -362,5 +386,45 @@ func TestGitInspectToolsHappyPathAndSecurity(t *testing.T) {
 	}
 	if !res.Truncated || !strings.Contains(res.Output, "...[truncated]") {
 		t.Fatalf("expected truncated git_log output, got %+v", res)
+	}
+}
+
+type diffResult struct {
+	Output             string   `json:"output"`
+	Untracked          []string `json:"untracked"`
+	UntrackedTruncated bool     `json:"untracked_truncated"`
+}
+
+func gitDiff(t *testing.T, tool agentloops.Tool, args string) diffResult {
+	t.Helper()
+	out, err := tool.Execute(context.Background(), json.RawMessage(args))
+	if err != nil || out.IsError {
+		t.Fatalf("git_diff %s failed: out=%+v err=%v", args, out, err)
+	}
+	var d diffResult
+	if err := json.Unmarshal([]byte(out.Content), &d); err != nil {
+		t.Fatalf("decode git_diff %s: %v", args, err)
+	}
+	return d
+}
+
+func TestGitDiffCapsUntrackedFiles(t *testing.T) {
+	// The list is capped, by count and by the output limit, and says so.
+	many := t.TempDir()
+	runGit(t, many, "init", "-q")
+	for i := range 101 {
+		if err := os.WriteFile(filepath.Join(many, fmt.Sprintf("æ %03d.txt", i)), []byte("x\n"), 0o600); err != nil {
+			t.Fatalf("write untracked file: %v", err)
+		}
+	}
+	for _, tc := range []struct{ maxBytes, want int }{{64 * 1024, 100}, {40, 2}} {
+		set, err := git.NewReadOnlyTools(many, true, git.WithMaxOutputBytes(tc.maxBytes))
+		if err != nil {
+			t.Fatalf("NewReadOnlyTools many: %v", err)
+		}
+		d := gitDiff(t, toolByName(t, set.Tools(), "git_diff"), `{}`)
+		if len(d.Untracked) != tc.want || !d.UntrackedTruncated || d.Untracked[0] != "æ 000.txt" {
+			t.Fatalf("limit %d: %d untracked files (truncated=%v): %q", tc.maxBytes, len(d.Untracked), d.UntrackedTruncated, d.Untracked)
+		}
 	}
 }

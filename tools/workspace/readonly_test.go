@@ -209,8 +209,9 @@ func TestReadOnlyToolsHappyPathAndCaps(t *testing.T) {
 		t.Fatalf("search_text failed: out=%+v err=%v", res, err)
 	}
 	var stOut struct {
-		Matches   []workspace.Match `json:"matches"`
-		Truncated bool              `json:"truncated"`
+		Matches     []workspace.Match `json:"matches"`
+		Truncated   bool              `json:"truncated"`
+		NotSearched []string          `json:"not_searched"`
 	}
 	if err := json.Unmarshal([]byte(res.Content), &stOut); err != nil {
 		t.Fatalf("decode search_text: %v", err)
@@ -222,7 +223,7 @@ func TestReadOnlyToolsHappyPathAndCaps(t *testing.T) {
 		t.Fatalf("unexpected deterministic matches: %+v", stOut.Matches)
 	}
 
-	// search_text in sub skips bin.dat (binary) and big.txt (> 32 bytes), matching only sub/c.txt.
+	// search_text in sub skips bin.dat (binary), reports big.txt (> 32 bytes) and matches only sub/c.txt.
 	res, err = searchText.Execute(ctx, json.RawMessage(`{"query":"Ada","dir":"sub"}`))
 	if err != nil || res.IsError {
 		t.Fatalf("search_text sub failed: out=%+v err=%v", res, err)
@@ -232,6 +233,9 @@ func TestReadOnlyToolsHappyPathAndCaps(t *testing.T) {
 	}
 	if stOut.Truncated || len(stOut.Matches) != 1 || stOut.Matches[0].Path != "sub/c.txt" || stOut.Matches[0].Line != 1 {
 		t.Fatalf("unexpected sub search matches: %+v", stOut)
+	}
+	if !slices.Equal(stOut.NotSearched, []string{"sub/big.txt"}) {
+		t.Fatalf("not_searched = %v, want the oversized text file only", stOut.NotSearched)
 	}
 
 	// search_text rejects empty query cleanly.

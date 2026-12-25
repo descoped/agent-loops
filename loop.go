@@ -10,14 +10,12 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	llmclient "github.com/descoped/llm-client/go"
 )
 
 const (
 	finalizeUserPrompt = "Return the final artifact."
-	truncatedMarker    = "\n...[truncated]"
 )
 
 // LoopConfig configures a bounded append-only agent loop.
@@ -598,18 +596,17 @@ func enforceToolMedia(out *ToolOutput, tracker *BudgetTracker, turnBlocks *int) 
 	return nil, map[string]any{"media_blocks": 0, "media_bytes": 0, "media_rejected": true, "attempted_media_bytes": mb}
 }
 
+// truncateToolOutput keeps the head and the tail: the error of a long log is at its end.
 func truncateToolOutput(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
 	}
-	if maxBytes <= len(truncatedMarker) {
-		return truncatedMarker[:maxBytes]
+	marker := fmt.Sprintf("\n...[truncated: %d bytes in total]...\n", len(s))
+	if maxBytes <= len(marker) {
+		return marker[:maxBytes]
 	}
-	cut := maxBytes - len(truncatedMarker)
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut] + truncatedMarker
+	keep := maxBytes - len(marker)
+	return strings.ToValidUTF8(s[:keep/2], "") + marker + strings.ToValidUTF8(s[len(s)-(keep-keep/2):], "")
 }
 
 func checkPromptMedia(p Prompt, tracker *BudgetTracker) error {

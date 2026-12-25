@@ -1,18 +1,19 @@
 {
   "scenario": "local-code-maintenance-anthropic",
   "capabilities": [
-    "structured_outputs",
-    "tool_use"
+    "tool_use",
+    "structured_outputs"
   ],
   "entries": [
     {
-      "request_digest": "5db5aee432abc1e2fca6d11b64e89b15dacfa7000cd5fca36addd57ff1e77523",
+      "request_digest": "1f22f1971854a9280e918084e4d049f4c4b759e1dcf80c7eef753d253e9c928e",
       "response": {
         "content": [
           {
             "kind": "thinking",
             "text": "Inspect add.go to locate the off-by-one bug.",
-            "signature": "sig-maker-fix"
+            "signature": "sig-maker-fix",
+            "provider": "anthropic"
           },
           {
             "kind": "tool_use",
@@ -28,14 +29,13 @@
         },
         "usage": {
           "input_tokens": 240,
-          "output_tokens": 40,
-          "cached_tokens": 0
+          "output_tokens": 40
         },
         "model_id": "claude-sonnet-4-6"
       }
     },
     {
-      "request_digest": "24e554dc025211e7c1379675f0a0bcfc0976aaf813c9c5953cce7bc9472297c5",
+      "request_digest": "02d98cc279bd49a50d197ff25dfea601a04d92c4b1d6a56b33ce1923eca5d813",
       "response": {
         "content": [
           {
@@ -54,14 +54,13 @@
         },
         "usage": {
           "input_tokens": 310,
-          "output_tokens": 52,
-          "cached_tokens": 0
+          "output_tokens": 52
         },
         "model_id": "claude-sonnet-4-6"
       }
     },
     {
-      "request_digest": "91a83e8bf6d163ac8360452baef381c707986e07d2074dc0ed76dc78002ce0c0",
+      "request_digest": "af14281b1c0376a8fd48c039fe8890a94c9afb35030a1d04f715760134c2867f",
       "response": {
         "content": [
           {
@@ -83,14 +82,13 @@
         },
         "usage": {
           "input_tokens": 360,
-          "output_tokens": 38,
-          "cached_tokens": 0
+          "output_tokens": 38
         },
         "model_id": "claude-sonnet-4-6"
       }
     },
     {
-      "request_digest": "694a98f51c37ae5a1b2c246f68a2547e497b2dee7781d51165a0d2a82769c0fd",
+      "request_digest": "b8332ed46e9d67d964796464f9ce5b7bcdfa7ad30f4a82b82a571c0b25db902d",
       "response": {
         "content": [
           {
@@ -103,14 +101,13 @@
         },
         "usage": {
           "input_tokens": 420,
-          "output_tokens": 28,
-          "cached_tokens": 0
+          "output_tokens": 28
         },
         "model_id": "claude-sonnet-4-6"
       }
     },
     {
-      "request_digest": "c3f306775d5945d1681bb1913e930516687e2638f505edcaa343f9a2a2045b05",
+      "request_digest": "4565bb53bdfe70923e9d6a53739cdf59734a4a836f09505069c7372102b63855",
       "response": {
         "content": [
           {
@@ -123,8 +120,7 @@
         },
         "usage": {
           "input_tokens": 460,
-          "output_tokens": 64,
-          "cached_tokens": 0
+          "output_tokens": 64
         },
         "model_id": "claude-sonnet-4-6",
         "upstream_route": {

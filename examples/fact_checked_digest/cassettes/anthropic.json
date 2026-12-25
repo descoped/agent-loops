@@ -1,18 +1,19 @@
 {
   "scenario": "fact-checked-digest-anthropic",
   "capabilities": [
-    "structured_outputs",
-    "tool_use"
+    "tool_use",
+    "structured_outputs"
   ],
   "entries": [
     {
-      "request_digest": "d2d65472f648355724c918ccccd88bf6dcfafd80aa83252b2db6180df0cf9d2d",
+      "request_digest": "ccea81cbf3376ed3487a5860b09e71c77c97228383b382f360b431ae4216994b",
       "response": {
         "content": [
           {
             "kind": "thinking",
             "text": "Read notes.md first.",
-            "signature": "sig-maker-rev0"
+            "signature": "sig-maker-rev0",
+            "provider": "anthropic"
           },
           {
             "kind": "tool_use",
@@ -28,14 +29,13 @@
         },
         "usage": {
           "input_tokens": 120,
-          "output_tokens": 35,
-          "cached_tokens": 0
+          "output_tokens": 35
         },
         "model_id": "claude-sonnet-4-6"
       }
     },
     {
-      "request_digest": "79aa598ce50480ab145300ddef747dad02ef810c89b809e837d12f23f73ee49f",
+      "request_digest": "5c64bdeb24ac420ac8c2653985b4af42d96cf39cd4c2c257886f0b59b1bb68b1",
       "response": {
         "content": [
           {
@@ -48,14 +48,13 @@
         },
         "usage": {
           "input_tokens": 180,
-          "output_tokens": 28,
-          "cached_tokens": 0
+          "output_tokens": 28
         },
         "model_id": "claude-sonnet-4-6"
       }
     },
     {
-      "request_digest": "64ce54a802264f9b465985d8260a7f56773dc15075a3e93c24be1be6929cd833",
+      "request_digest": "b34ef91e4001b4cf192442f2ebf8684cd89b429adc937ab020fced02f2a600fc",
       "response": {
         "content": [
           {
@@ -68,8 +67,7 @@
         },
         "usage": {
           "input_tokens": 210,
-          "output_tokens": 45,
-          "cached_tokens": 0
+          "output_tokens": 45
         },
         "model_id": "claude-sonnet-4-6",
         "upstream_route": {

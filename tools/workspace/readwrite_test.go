@@ -392,6 +392,9 @@ func TestRunCommandAllowlistEnvScrubbingAndOutput(t *testing.T) {
 		Stdout    string `json:"stdout"`
 		Stderr    string `json:"stderr"`
 		Truncated bool   `json:"truncated"`
+
+		StdoutBytes int64 `json:"stdout_bytes"`
+		StderrBytes int64 `json:"stderr_bytes"`
 	}
 	if err := json.Unmarshal([]byte(out.Content), &cmdOut); err != nil {
 		t.Fatalf("decode echo: %v", err)
@@ -474,7 +477,7 @@ func TestRunCommandAllowlistEnvScrubbingAndOutput(t *testing.T) {
 	// Output truncation capped at maxCommandOutputBytes=40.
 	longArg, _ := json.Marshal(map[string]any{
 		"command": "echo",
-		"args":    []string{strings.Repeat("A", 120)},
+		"args":    []string{"HEAD" + strings.Repeat("A", 120) + "TAIL"},
 	})
 	truncRes, err := runCmd.Execute(ctx, longArg)
 	if err != nil || truncRes.IsError {
@@ -483,7 +486,8 @@ func TestRunCommandAllowlistEnvScrubbingAndOutput(t *testing.T) {
 	if err := json.Unmarshal([]byte(truncRes.Content), &cmdOut); err != nil {
 		t.Fatalf("decode truncated echo: %v", err)
 	}
-	if !cmdOut.Truncated || !strings.Contains(cmdOut.Stdout, "...[truncated]") {
-		t.Fatalf("expected truncated stdout with marker, got %+v", cmdOut)
+	want := "HEAD" + strings.Repeat("A", 16) + "\n...[truncated: 129 bytes in total]...\n" + strings.Repeat("A", 15) + "TAIL\n"
+	if !cmdOut.Truncated || cmdOut.Stdout != want || cmdOut.StdoutBytes != 129 || cmdOut.StderrBytes != 0 {
+		t.Fatalf("expected head, marker and tail, got %+v", cmdOut)
 	}
 }
