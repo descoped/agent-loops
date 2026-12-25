@@ -18,11 +18,11 @@
     "ios_saf 16.4"
   ],
   "dependencies": {
-    "@krantho/config": "^1.1.4",
-    "@krantho/schema": "^1.1.4",
-    "@krantho/seo": "^1.1.4",
-    "@krantho/static": "^1.1.4",
-    "@krantho/ui-react": "^1.1.4",
+    "@krantho/config": "^1.1.6",
+    "@krantho/schema": "^1.1.6",
+    "@krantho/seo": "^1.1.6",
+    "@krantho/static": "^1.1.6",
+    "@krantho/ui-react": "^1.1.6",
     "d3-transition": "^3.0.2",
     "github-slugger": "^2.0.0",
     "mermaid": "^12.4.0",
