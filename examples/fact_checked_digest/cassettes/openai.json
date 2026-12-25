@@ -1,12 +1,12 @@
 {
   "scenario": "fact-checked-digest-openai",
   "capabilities": [
-    "structured_outputs",
-    "tool_use"
+    "tool_use",
+    "structured_outputs"
   ],
   "entries": [
     {
-      "request_digest": "37ae6355ca3370421580ec3e3f28af0c0dab581c1d90f0d8cffc559a9c9db022",
+      "request_digest": "a22ed5da85a33b4ec17b1b5eaa397087cd0fd82022f3345a35f8bd7aae1bd495",
       "response": {
         "content": [
           {
@@ -19,14 +19,13 @@
         },
         "usage": {
           "input_tokens": 140,
-          "output_tokens": 20,
-          "cached_tokens": 0
+          "output_tokens": 20
         },
         "model_id": "gpt-5.4"
       }
     },
     {
-      "request_digest": "1f5c28fe2dacf23fe352b303ac54a4e6bcc470e3eee8d63c7f2fe2d406420282",
+      "request_digest": "80d8072bc727cd26ec2dc4e0ef5ab0f268f4d6c0f59fb286f3162343d9bfcc73",
       "response": {
         "content": [
           {
@@ -39,8 +38,7 @@
         },
         "usage": {
           "input_tokens": 165,
-          "output_tokens": 42,
-          "cached_tokens": 0
+          "output_tokens": 42
         },
         "model_id": "gpt-5.4",
         "upstream_route": {
@@ -49,7 +47,7 @@
       }
     },
     {
-      "request_digest": "84b65a72db63796f7524d583a06af95ffa86ef4a43c384e47af0353d15a37214",
+      "request_digest": "68ca8aceea7beaad0c0314b2e1c24dcfa4aa2700b67e2404cff5f005e8721077",
       "response": {
         "content": [
           {
@@ -66,14 +64,13 @@
         },
         "usage": {
           "input_tokens": 190,
-          "output_tokens": 24,
-          "cached_tokens": 0
+          "output_tokens": 24
         },
         "model_id": "gpt-5.4-mini"
       }
     },
     {
-      "request_digest": "aeb2f956e54956c05876bbce90a49abff872376432ca8579d87ebf3580211be8",
+      "request_digest": "33ef86c23f4c383c508779aa7830b4ec4fe6629718eb7b8808ee9dff1d4329b8",
       "response": {
         "content": [
           {
@@ -86,14 +83,13 @@
         },
         "usage": {
           "input_tokens": 230,
-          "output_tokens": 26,
-          "cached_tokens": 0
+          "output_tokens": 26
         },
         "model_id": "gpt-5.4-mini"
       }
     },
     {
-      "request_digest": "c4e2460808c313062ce1ef7dbf3639519adf574e11d632c355f9237607038a75",
+      "request_digest": "c7052a8fb34343fc47025a022e779462a9fe911e8854e88694d66948b2492029",
       "response": {
         "content": [
           {
@@ -106,8 +102,7 @@
         },
         "usage": {
           "input_tokens": 260,
-          "output_tokens": 52,
-          "cached_tokens": 0
+          "output_tokens": 52
         },
         "model_id": "gpt-5.4-mini",
         "upstream_route": {
@@ -116,7 +111,7 @@
       }
     },
     {
-      "request_digest": "e9cea908d0d91050cf2c5c773a75fce6a46e36b51874df9652c2e873c479b2a4",
+      "request_digest": "512b8b5e8b767ef04819a77ab3bcb43758e3dcd4dc5deb58e4b22513a83827ee",
       "response": {
         "content": [
           {
@@ -129,14 +124,13 @@
         },
         "usage": {
           "input_tokens": 160,
-          "output_tokens": 18,
-          "cached_tokens": 0
+          "output_tokens": 18
         },
         "model_id": "gpt-5.4"
       }
     },
     {
-      "request_digest": "92f9ab2d5bc52ddfab166229c7bd503cb805bf3b6bfca255df4cbdf710299f13",
+      "request_digest": "032067ae7e8c66728e0e1c9f684ed1a93c8b6e42ce380d0d1cec2e0040809e30",
       "response": {
         "content": [
           {
@@ -149,8 +143,7 @@
         },
         "usage": {
           "input_tokens": 185,
-          "output_tokens": 28,
-          "cached_tokens": 0
+          "output_tokens": 28
         },
         "model_id": "gpt-5.4",
         "upstream_route": {

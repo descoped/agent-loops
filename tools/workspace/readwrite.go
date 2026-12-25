@@ -24,11 +24,10 @@ const (
 	// DefaultMaxWriteBytes is the default maximum file size written or edited by write_file and edit_file.
 	DefaultMaxWriteBytes = 256 * 1024
 	// DefaultMaxCommandOutputBytes is the default per-stream byte cap for run_command stdout and stderr.
+	// A longer stream keeps its head and its tail.
 	DefaultMaxCommandOutputBytes = 64 * 1024
 	// DefaultCommandTimeout is the default execution timeout for run_command.
 	DefaultCommandTimeout = 30 * time.Second
-
-	truncatedMarker = "\n...[truncated]"
 )
 
 var defaultSafeEnvKeys = []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"}
@@ -53,7 +52,8 @@ func WithMaxWriteBytes(n int) RWOption {
 
 // WithAllowedCommands registers the exact executable names that run_command may invoke.
 // When omitted or empty, run_command is not registered (fail closed).
-// Each name must be a bare command without path separators.
+// Each name must be a bare command without path separators: a path such as ./mvnw would
+// name a file in the workspace, which the model can replace with write_file.
 //
 // Security note: only the executable name is allowlisted. Allowlisting a build,
 // package, or scripting tool (such as go, make, git, npm, or a shell) permits
@@ -430,6 +430,20 @@ type runCommandOutput struct {
 	Stdout    string `json:"stdout"`
 	Stderr    string `json:"stderr"`
 	Truncated bool   `json:"truncated"`
+	// StdoutBytes and StderrBytes are the full sizes of truncated streams.
+	StdoutBytes int64 `json:"stdout_bytes,omitempty"`
+	StderrBytes int64 `json:"stderr_bytes,omitempty"`
+}
+
+func newRunCommandOutput(exitCode int, stdout, stderr *headTailBuffer) runCommandOutput {
+	return runCommandOutput{
+		ExitCode:    exitCode,
+		Stdout:      stdout.String(),
+		Stderr:      stderr.String(),
+		Truncated:   stdout.truncated() || stderr.truncated(),
+		StdoutBytes: stdout.truncatedSize(),
+		StderrBytes: stderr.truncatedSize(),
+	}
 }
 
 func (s *ReadWriteSet) runCommandTool() agentloops.Tool {
@@ -484,8 +498,8 @@ func (s *ReadWriteSet) runCommandTool() agentloops.Tool {
 			cmd.Stdin = nil
 			setProcAttr(cmd)
 
-			stdoutBuf := &limitedBuffer{limit: s.maxCommandOutputBytes}
-			stderrBuf := &limitedBuffer{limit: s.maxCommandOutputBytes}
+			stdoutBuf := &headTailBuffer{limit: s.maxCommandOutputBytes}
+			stderrBuf := &headTailBuffer{limit: s.maxCommandOutputBytes}
 			cmd.Stdout = stdoutBuf
 			cmd.Stderr = stderrBuf
 
@@ -499,22 +513,12 @@ func (s *ReadWriteSet) runCommandTool() agentloops.Tool {
 				}
 				var exitErr *exec.ExitError
 				if errors.As(runErr, &exitErr) {
-					return runCommandOutput{
-						ExitCode:  exitErr.ExitCode(),
-						Stdout:    stdoutBuf.String(),
-						Stderr:    stderrBuf.String(),
-						Truncated: stdoutBuf.truncated || stderrBuf.truncated,
-					}, nil
+					return newRunCommandOutput(exitErr.ExitCode(), stdoutBuf, stderrBuf), nil
 				}
 				return runCommandOutput{}, agentloops.DomainError(fmt.Sprintf("failed to run %q: %v", in.Command, runErr))
 			}
 
-			return runCommandOutput{
-				ExitCode:  0,
-				Stdout:    stdoutBuf.String(),
-				Stderr:    stderrBuf.String(),
-				Truncated: stdoutBuf.truncated || stderrBuf.truncated,
-			}, nil
+			return newRunCommandOutput(0, stdoutBuf, stderrBuf), nil
 		},
 	)
 }
@@ -709,32 +713,48 @@ func isEqualOrWithinDir(rootDir, p string) bool {
 	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-type limitedBuffer struct {
-	buf       bytes.Buffer
-	limit     int
-	truncated bool
+// headTailBuffer keeps the first and the last bytes of a stream, up to limit bytes together,
+// so the error at the end of a long build log is kept.
+type headTailBuffer struct {
+	head, tail []byte
+	limit      int
+	total      int64
 }
 
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if b.buf.Len() < b.limit {
-		remaining := b.limit - b.buf.Len()
-		if len(p) <= remaining {
-			_, _ = b.buf.Write(p)
-		} else {
-			_, _ = b.buf.Write(p[:remaining])
-			b.truncated = true
-		}
-	} else if len(p) > 0 {
-		b.truncated = true
+func (b *headTailBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	b.total += int64(n)
+	take := min(n, b.limit/2-len(b.head))
+	b.head = append(b.head, p[:take]...)
+	p = p[take:]
+
+	tailLimit := b.limit - b.limit/2
+	b.tail = append(b.tail, p[max(0, len(p)-tailLimit):]...)
+	if len(b.tail) > 2*tailLimit { // Trim rarely, so that small writes stay cheap.
+		b.tail = append(b.tail[:0], b.tail[len(b.tail)-tailLimit:]...)
 	}
-	return len(p), nil
+	return n, nil
 }
 
-func (b *limitedBuffer) String() string {
-	raw := b.buf.Bytes()
-	if b.truncated {
-		raw = trimIncompleteUTF8(raw)
-		return strings.ToValidUTF8(string(raw), "\uFFFD") + truncatedMarker
+func (b *headTailBuffer) truncated() bool { return b.total > int64(b.limit) }
+
+// truncatedSize returns the full size of a truncated stream, and 0 for a complete one.
+func (b *headTailBuffer) truncatedSize() int64 {
+	if b.truncated() {
+		return b.total
 	}
-	return strings.ToValidUTF8(string(raw), "\uFFFD")
+	return 0
+}
+
+func (b *headTailBuffer) String() string {
+	if !b.truncated() {
+		return strings.ToValidUTF8(string(b.head)+string(b.tail), "\uFFFD")
+	}
+	tail := b.tail[len(b.tail)-(b.limit-b.limit/2):]
+	for i := 0; i < utf8.UTFMax-1 && len(tail) > 0 && !utf8.RuneStart(tail[0]); i++ {
+		tail = tail[1:]
+	}
+	return strings.ToValidUTF8(string(trimIncompleteUTF8(b.head)), "\uFFFD") +
+		fmt.Sprintf("\n...[truncated: %d bytes in total]...\n", b.total) +
+		strings.ToValidUTF8(string(tail), "\uFFFD")
 }

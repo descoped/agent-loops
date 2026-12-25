@@ -281,8 +281,8 @@ When a turn finishes with `FinishReasonToolUse`, `RunLoop` executes the requeste
 4. Emits `tool_start` and runs `Tool.Execute` under the
    [effective tool timeout](./guards-and-budgets.md#tool-timeouts-and-trace-flushing).
 5. Checks returned media against the [media limits](./guards-and-budgets.md#media-limits) and emits `tool_end`.
-6. Truncates text output to `Budget.MaxToolOutputBytes` (default 32,768 bytes) on a UTF-8 rune boundary, with
-   `"\n...[truncated]"` as the last bytes.
+6. Truncates text output to `Budget.MaxToolOutputBytes` (default 32,768 bytes). The head and the tail are kept, cut on
+   UTF-8 rune boundaries, with `...[truncated: N bytes in total]...` on a line between them.
 
 A tool timeout returns the error result `tool timed out` to the model. Any other non-nil error from `Tool.Execute` stops
 the run with `StopError`. Return expected errors as `ToolOutput{IsError: true}`, or with `DomainError` from a typed

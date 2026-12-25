@@ -23,7 +23,7 @@ section: "Safety & verification"
 | `max_web_search_requests` | `MaxWebSearchRequests` | `uint64` | `0` (unlimited). Limits web searches run by the provider in Maker turns; stops with `StopMaxTokens`. |
 | `max_wall_clock` | `MaxWallClock` | `Duration` | `0` (unlimited). Cancels the run with `ErrWallClock`; stops with `StopTimeout`. |
 | `max_tool_calls` | `MaxToolCalls` | `int` | `0` (unlimited). Limits tool calls executed by the loop; stops with `StopMaxTurns`. |
-| `max_tool_output_bytes` | `MaxToolOutputBytes` | `int` | 32,768 bytes (`DefaultMaxToolOutputBytes`). Longer text output is truncated. |
+| `max_tool_output_bytes` | `MaxToolOutputBytes` | `int` | 32,768 bytes (`DefaultMaxToolOutputBytes`). Longer text output keeps its head and its tail. |
 | `max_tool_media_bytes` | `MaxToolMediaBytes` | `int` | 4 MiB (`DefaultMaxToolMediaBytes`) of encoded media per tool result. |
 | `max_total_media_bytes` | `MaxTotalMediaBytes` | `int` | 16 MiB (`DefaultMaxTotalMediaBytes`) of encoded media per run. |
 | `max_media_blocks_per_turn` | `MaxMediaBlocksPerTurn` | `int` | 8 blocks (`DefaultMaxMediaBlocksPerTurn`) per turn. |

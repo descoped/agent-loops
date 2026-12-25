@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Long tool results keep their tail.** `run_command` and `RunLoop` kept only the head of a long output, so the error at
+  the end of a build log was lost. Both now keep the head and the tail, with the full size between them. `run_command`
+  also returns `stdout_bytes` and `stderr_bytes` for truncated streams.
+- **`search_text` reports what it did not search:** text files over the size limit, and files and directories that cannot
+  be read, are listed in `not_searched`.
+- **`git_diff` reports untracked files:** an unstaged diff lists them in `untracked`.
+- **`git_status` no longer takes `index.lock`,** so it cannot make a git command of the host fail.
+- The descriptions of `search_text` and `git_diff` changed, so cassettes recorded with these tools must be recorded again.
+
 ## [0.1.1] - 2026-12-25
 
 ### Security

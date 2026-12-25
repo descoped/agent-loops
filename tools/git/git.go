@@ -31,6 +31,7 @@ const (
 	MaxLogLimit = 100
 
 	maxWorktreeErrorBytes = 16 * 1024
+	maxUntracked          = 100
 	truncatedMarker       = "\n...[truncated]"
 )
 
@@ -196,6 +197,13 @@ func (s *ReadOnlySet) gitStatusTool() agentloops.Tool {
 	)
 }
 
+type gitDiffOutput struct {
+	gitOutput
+	// Untracked lists new files that git does not track; an unstaged diff leaves them out.
+	Untracked          []string `json:"untracked,omitempty"`
+	UntrackedTruncated bool     `json:"untracked_truncated,omitempty"`
+}
+
 type gitDiffInput struct {
 	Path   string `json:"path,omitempty"`
 	Staged bool   `json:"staged,omitempty"`
@@ -216,23 +224,56 @@ func (s *ReadOnlySet) gitDiffTool() agentloops.Tool {
 			},
 		},
 	}
-	return agentloops.NewTypedTool("git_diff", "Show git diff for unstaged or staged changes.", schema, s.access,
-		func(ctx context.Context, in gitDiffInput) (gitOutput, error) {
+	return agentloops.NewTypedTool("git_diff", "Show git diff for unstaged or staged changes. New files that git does not track are not in the diff; an unstaged diff lists them in untracked.", schema, s.access,
+		func(ctx context.Context, in gitDiffInput) (gitDiffOutput, error) {
 			args := []string{"diff", "--no-ext-diff", "--no-textconv"}
 			if in.Staged {
 				args = append(args, "--staged")
 			}
-			args = append(args, "--")
+			pathArgs := []string{"--"}
 			if in.Path != "" {
 				clean, err := validateGitRelPath(in.Path)
 				if err != nil {
-					return gitOutput{}, agentloops.DomainError(err.Error())
+					return gitDiffOutput{}, agentloops.DomainError(err.Error())
 				}
-				args = append(args, clean)
+				pathArgs = append(pathArgs, clean)
 			}
-			return s.execInspect(ctx, args...)
+			diff, err := s.execInspect(ctx, append(args, pathArgs...)...)
+			if err != nil {
+				return gitDiffOutput{}, err
+			}
+			out := gitDiffOutput{gitOutput: diff}
+			if in.Staged {
+				return out, nil
+			}
+			out.Untracked, out.UntrackedTruncated, err = s.untrackedFiles(ctx, pathArgs)
+			return out, err
 		},
 	)
+}
+
+// untrackedFiles lists the files that git neither tracks nor ignores, relative to the top of the
+// repository as in the diff.
+func (s *ReadOnlySet) untrackedFiles(ctx context.Context, pathArgs []string) ([]string, bool, error) {
+	args := append([]string{"status", "--porcelain=v1", "-uall", "--no-renames", "-z"}, pathArgs...)
+	status, err := s.execInspect(ctx, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	entries := strings.Split(status.Output, "\x00")
+	entries = entries[:len(entries)-1] // What follows the last NUL is empty, or cut off by the output limit.
+	var files []string
+	for _, entry := range entries {
+		name, ok := strings.CutPrefix(entry, "?? ")
+		if !ok {
+			continue
+		}
+		if len(files) == maxUntracked {
+			return files, true, nil
+		}
+		files = append(files, name)
+	}
+	return files, status.Truncated, nil
 }
 
 type gitLogInput struct {
@@ -341,7 +382,7 @@ func runGitCommand(ctx context.Context, absRepo string, maxOutBytes int, subArgs
 }
 
 func scrubbedGitEnv() []string {
-	env := make([]string, 0, len(safeGitEnvKeys)+4)
+	env := make([]string, 0, len(safeGitEnvKeys)+5)
 	for _, k := range safeGitEnvKeys {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
@@ -352,6 +393,7 @@ func scrubbedGitEnv() []string {
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_LITERAL_PATHSPECS=1",
+		"GIT_OPTIONAL_LOCKS=0", // git status does not take index.lock while the host works in the worktree.
 	)
 	return env
 }

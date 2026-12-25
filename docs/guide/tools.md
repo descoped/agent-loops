@@ -63,8 +63,8 @@ value is encoded as JSON and becomes the text of the tool result.
 | Recoverable | `agentloops.DomainError(msg)`, invalid JSON arguments, or `Budget.ToolTimeout` | The model receives a tool result with `IsError: true` and can correct its call. |
 | Fatal | Any other error from the handler | The run ends with `StopError`, or with the stop reason of the cancelled context. |
 
-`RunLoop` truncates the text of every tool result to `Budget.MaxToolOutputBytes` (default 32 KiB). This is lower than
-the 64 KiB defaults of the built-in tools below. Raise both limits for longer results.
+`RunLoop` truncates the text of every tool result to `Budget.MaxToolOutputBytes` (default 32 KiB) and keeps the head and
+the tail. This is lower than the 64 KiB defaults of the built-in tools below. Raise both limits for longer results.
 
 `NewTypedTool` accepts options after the handler:
 
@@ -106,7 +106,7 @@ defer func() { _ = ws.Close() }()
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `WithMaxFileBytes(n)` | 64 KiB | `read_file` truncates longer files. `search_text` skips them. |
+| `WithMaxFileBytes(n)` | 64 KiB | `read_file` truncates longer files. `search_text` does not search them and lists them in the result. |
 | `WithMaxEntries(n)` | 500 | Maximum number of paths from `list_files`. |
 | `WithMaxMatches(n)` | 100 | Maximum number of matching lines from `search_text`. |
 | `WithMaxMediaBytes(n)` | 2 MiB | Maximum file size for `read_media`. |
@@ -116,6 +116,9 @@ defer func() { _ = ws.Close() }()
 - **`read_file`:** rejects non-regular files, files that contain NUL bytes and invalid UTF-8.
 - **`list_files` and `search_text`:** search all subdirectories, including hidden ones such as `.git`. `search_text`
   matches a literal substring and skips files that contain NUL bytes.
+- **`not_searched` in the result of `search_text`:** the text files over `WithMaxFileBytes`, and the files and
+  directories that cannot be read. The tool reads the start of each larger file to tell text from binary. The list has
+  at most 100 paths; `not_searched_truncated` is `true` when there are more.
 
 ### read_media
 
@@ -173,7 +176,7 @@ defer func() { _ = ws.Close() }()
 | `WithMaxWriteBytes(n)` | `256 KiB` (`DefaultMaxWriteBytes`) | Maximum file size for `write_file` and `edit_file`. |
 | `WithAllowedCommands(cmds...)` | Empty (`run_command` omitted) | Adds `run_command` for these executable names, without path separators. |
 | `WithEnvAllowlist(keys...)` | `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL` | Additional host environment variables passed to the command. |
-| `WithMaxCommandOutputBytes(n)` | `64 KiB` (`DefaultMaxCommandOutputBytes`) | Maximum captured bytes of stdout and of stderr. Longer output is truncated. |
+| `WithMaxCommandOutputBytes(n)` | `64 KiB` (`DefaultMaxCommandOutputBytes`) | Maximum captured bytes of stdout and of stderr. Longer output keeps its head and its tail. |
 | `WithCommandTimeout(d)` | `30s` (`DefaultCommandTimeout`) | Timeout of one `run_command` call. |
 
 **`write_file` and `edit_file`**
@@ -189,6 +192,14 @@ defer func() { _ = ws.Close() }()
   without stdin. The arguments are not restricted.
 - The result has `exit_code`, `stdout`, `stderr` and `truncated`. A non-zero exit code is a normal result. A timeout is
   a tool error with `IsError: true`.
+- A truncated stream has `...[truncated: N bytes in total]...` on a line between its head and its tail. `stdout_bytes`
+  and `stderr_bytes` give the full size of each truncated stream.
+- When stdout and stderr are both long, the limit of `RunLoop` can remove the tail of stdout. Set
+  `WithMaxCommandOutputBytes` below half of `Budget.MaxToolOutputBytes` to keep the tail of both. Leave room for JSON
+  escaping: a line break takes two bytes.
+- A path such as `./mvnw` is refused, also in the allowlist: it names a file in the workspace, which the model can
+  replace with `write_file`. Allowlist the installed program (`mvn`), or write a
+  [typed tool](#custom-typed-tools-and-middleware) that starts the script.
 - On Unix, a timeout or cancellation kills the process group of the command with `SIGKILL`.
 - On Linux, the first call sets `PR_SET_DUMPABLE=0` on the host process. This blocks `ptrace` and `/proc/<pid>/mem`
   access by processes of the same user.
@@ -216,11 +227,15 @@ executable. Worktree functions are for host code. The inspection tools are for t
 - **Options and defaults**: `WithMaxOutputBytes` (`DefaultMaxOutputBytes = 64 KiB`) and `WithTimeout`
   (`DefaultTimeout = 15s`).
 - **`git_status`**: runs `git status --porcelain=v1 -uall`.
-- **`git_diff`**: runs `git diff --no-ext-diff --no-textconv` with optional `staged` boolean and relative `path`.
+- **`git_diff`**: runs `git diff --no-ext-diff --no-textconv` with optional `staged` boolean and relative `path`. The
+  diff does not contain untracked files. Without `staged`, the result lists them in `untracked`: at most 100 paths,
+  without ignored files. `untracked_truncated` is `true` when there are more.
 - **`git_log`**: returns `DefaultLogLimit = 20` commits (capped at `MaxLogLimit = 100`) formatted as
   `hash<TAB>author-ISO<TAB>subject`, with optional relative `path`.
 - **Environment**: `PATH`, `HOME`, `TMPDIR`, `LANG` and `LC_ALL` from the host, plus `GIT_TERMINAL_PROMPT=0`,
-  `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=<devnull>` and `GIT_LITERAL_PATHSPECS=1`.
+  `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=<devnull>`, `GIT_LITERAL_PATHSPECS=1` and
+  `GIT_OPTIONAL_LOCKS=0`. With the last one, `git status` does not take `index.lock`. `git diff` still takes it for a
+  moment when only the timestamp of a file changed.
 - **Flags**: `--no-pager` and `-c core.fsmonitor=false`, and `-c core.hooksPath=<devnull>`, so that hooks do not run.
 - **Paths**: a leading `-` or `:`, absolute paths, `..`, backslashes and NUL bytes are rejected.
 

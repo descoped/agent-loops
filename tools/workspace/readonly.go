@@ -32,6 +32,9 @@ const (
 	DefaultMaxEntries = 500
 	// DefaultMaxMatches is the default maximum matches returned by search_text.
 	DefaultMaxMatches = 100
+
+	// maxNotSearched caps the paths that search_text reports as not searched.
+	maxNotSearched = 100
 )
 
 // Option configures a ReadOnlySet.
@@ -450,7 +453,20 @@ type searchTextInput struct {
 type searchTextOutput struct {
 	Matches   []Match `json:"matches"`
 	Truncated bool    `json:"truncated"`
+	// NotSearched lists files over the size limit, and files and directories that cannot be read.
+	NotSearched          []string `json:"not_searched,omitempty"`
+	NotSearchedTruncated bool     `json:"not_searched_truncated,omitempty"`
 }
+
+func (o *searchTextOutput) addNotSearched(p string) {
+	if len(o.NotSearched) >= maxNotSearched {
+		o.NotSearchedTruncated = true
+		return
+	}
+	o.NotSearched = append(o.NotSearched, p)
+}
+
+var errFileTooLarge = errors.New("file exceeds the size limit")
 
 func (s *ReadOnlySet) searchTextTool() agentloops.Tool {
 	schema := map[string]any{
@@ -468,7 +484,7 @@ func (s *ReadOnlySet) searchTextTool() agentloops.Tool {
 			},
 		},
 	}
-	return agentloops.NewTypedTool("search_text", "Search UTF-8 text files inside the workspace for a substring.", schema, s.access,
+	return agentloops.NewTypedTool("search_text", "Search UTF-8 text files inside the workspace for a substring. Files that are too large to search are listed in not_searched.", schema, s.access,
 		func(ctx context.Context, in searchTextInput) (searchTextOutput, error) {
 			if err := ctx.Err(); err != nil {
 				return searchTextOutput{}, err
@@ -488,8 +504,7 @@ func (s *ReadOnlySet) searchTextTool() agentloops.Tool {
 				return searchTextOutput{}, err
 			}
 
-			matches := []Match{}
-			truncated := false
+			out := searchTextOutput{Matches: []Match{}}
 			err := fs.WalkDir(s.root.FS(), dir, func(p string, d fs.DirEntry, walkErr error) error {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -498,6 +513,7 @@ func (s *ReadOnlySet) searchTextTool() agentloops.Tool {
 					if p == dir {
 						return agentloops.DomainError(fmt.Sprintf("cannot access %q: %v", dir, walkErr))
 					}
+					out.addNotSearched(p)
 					return nil
 				}
 				if d.IsDir() {
@@ -514,16 +530,17 @@ func (s *ReadOnlySet) searchTextTool() agentloops.Tool {
 				} else if !d.Type().IsRegular() {
 					return nil
 				}
-				fileMatches, capped, err := s.searchFile(p, in.Query, s.maxMatches-len(matches))
+				fileMatches, capped, err := s.searchFile(p, in.Query, s.maxMatches-len(out.Matches))
 				if err != nil {
 					if errors.Is(err, os.ErrClosed) {
 						return err
 					}
+					out.addNotSearched(p)
 					return nil
 				}
-				matches = append(matches, fileMatches...)
+				out.Matches = append(out.Matches, fileMatches...)
 				if capped {
-					truncated = true
+					out.Truncated = true
 					return fs.SkipAll
 				}
 				return nil
@@ -531,10 +548,7 @@ func (s *ReadOnlySet) searchTextTool() agentloops.Tool {
 			if err != nil {
 				return searchTextOutput{}, err
 			}
-			return searchTextOutput{
-				Matches:   matches,
-				Truncated: truncated,
-			}, nil
+			return out, nil
 		},
 	)
 }
@@ -572,16 +586,19 @@ func (s *ReadOnlySet) searchFile(relPath, query string, remaining int) ([]Match,
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > int64(s.maxFileBytes) {
+	if err != nil || !info.Mode().IsRegular() {
 		return nil, false, err
 	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(s.maxFileBytes)+1))
-	if err != nil || len(data) > s.maxFileBytes {
+	if err != nil {
 		return nil, false, err
 	}
-	// Skip binary files containing NUL bytes.
+	// Skip binary files containing NUL bytes, before the size check: only text files are reported.
 	if bytes.IndexByte(data, 0) >= 0 {
 		return nil, false, nil
+	}
+	if len(data) > s.maxFileBytes {
+		return nil, false, errFileTooLarge
 	}
 
 	var found []Match
