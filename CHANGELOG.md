@@ -11,9 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **Untrusted content stays in its frame.** Untrusted content with certain Unicode characters before a closing tag could
-  end its own `<untrusted>` frame, so the text after it stood outside the frame. The same characters could also cause a
-  panic. All programs that pass external text as `Untrusted` or call `FormatUntrusted` should upgrade.
+- **Untrusted content stays in its frame.** Untrusted text could end its own `<untrusted>` frame, so the text after it
+  stood outside: with certain Unicode characters before a closing tag in `Content`, or with a closing tag in `Source`.
+  The same characters could also cause a panic. All programs that pass external text as `Untrusted` or call
+  `FormatUntrusted` should upgrade.
 
 ## [0.1.0] - 2026-12-24
 

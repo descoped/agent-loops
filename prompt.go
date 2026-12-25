@@ -66,7 +66,7 @@ func FormatUntrusted(u Untrusted) string {
 		mediaAttr = fmt.Sprintf(" media_sha256=%q", strings.Join(digests, ","))
 	}
 	return fmt.Sprintf("<untrusted source=%q sha256=%q%s>\n%s\n</untrusted>",
-		src, hex.EncodeToString(sum[:]), mediaAttr, neutralizeUntrustedTags(u.Content))
+		neutralizeUntrustedTags(src), hex.EncodeToString(sum[:]), mediaAttr, neutralizeUntrustedTags(u.Content))
 }
 
 func mediaSourceInfo(m llmclient.MediaBlock) (payload string, size int, ok bool) {
