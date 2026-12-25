@@ -27,7 +27,7 @@ import (
 
 const (
 	// Version is reported as the instrumentation scope version.
-	Version = "0.1.0"
+	Version = "0.1.1"
 
 	scopeName = "github.com/descoped/agent-loops/adapters/otel"
 	prefix    = "io.descoped.agent_loops."

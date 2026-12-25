@@ -66,7 +66,7 @@ func FormatUntrusted(u Untrusted) string {
 		mediaAttr = fmt.Sprintf(" media_sha256=%q", strings.Join(digests, ","))
 	}
 	return fmt.Sprintf("<untrusted source=%q sha256=%q%s>\n%s\n</untrusted>",
-		src, hex.EncodeToString(sum[:]), mediaAttr, neutralizeUntrustedTags(u.Content))
+		neutralizeUntrustedTags(src), hex.EncodeToString(sum[:]), mediaAttr, neutralizeUntrustedTags(u.Content))
 }
 
 func mediaSourceInfo(m llmclient.MediaBlock) (payload string, size int, ok bool) {
@@ -96,16 +96,21 @@ func mediaBlockSHA256(m llmclient.MediaBlock) string {
 }
 
 func neutralizeUntrustedTags(s string) string {
-	lower := strings.ToLower(s)
 	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		if s[i] == '<' && (strings.HasPrefix(lower[i:], "</untrusted") || strings.HasPrefix(lower[i:], "<untrusted")) {
+	for i := range len(s) {
+		if s[i] == '<' && (hasPrefixFold(s[i:], "</untrusted") || hasPrefixFold(s[i:], "<untrusted")) {
 			b.WriteString("&lt;")
-		} else {
-			b.WriteByte(s[i])
+			continue
 		}
+		b.WriteByte(s[i])
 	}
 	return b.String()
+}
+
+// hasPrefixFold compares bytes of the original text. A lowered copy of the text has other byte positions: some
+// characters, such as U+212A, change length.
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
 
 type Prompt struct {

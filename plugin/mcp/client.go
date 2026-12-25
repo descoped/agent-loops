@@ -37,7 +37,7 @@ const (
 	// DefaultClientName is the default clientInfo.name sent during initialize.
 	DefaultClientName = "agent-loops"
 	// DefaultClientVersion is the default clientInfo.version sent during initialize.
-	DefaultClientVersion = "0.1.0"
+	DefaultClientVersion = "0.1.1"
 	// DefaultToolAccess is the fail-closed access mask assigned when no host override is provided.
 	// It includes AccessUntrustedInput and AccessExec so startup safety checks trigger by default
 	// unless the host explicitly narrows access per tool via accessByTool.
