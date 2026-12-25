@@ -382,7 +382,7 @@ func runGitCommand(ctx context.Context, absRepo string, maxOutBytes int, subArgs
 }
 
 func scrubbedGitEnv() []string {
-	env := make([]string, 0, len(safeGitEnvKeys)+4)
+	env := make([]string, 0, len(safeGitEnvKeys)+5)
 	for _, k := range safeGitEnvKeys {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
@@ -393,6 +393,7 @@ func scrubbedGitEnv() []string {
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_LITERAL_PATHSPECS=1",
+		"GIT_OPTIONAL_LOCKS=0", // git status does not take index.lock while the host works in the worktree.
 	)
 	return env
 }

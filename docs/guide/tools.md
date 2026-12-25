@@ -117,7 +117,8 @@ defer func() { _ = ws.Close() }()
 - **`list_files` and `search_text`:** search all subdirectories, including hidden ones such as `.git`. `search_text`
   matches a literal substring and skips files that contain NUL bytes.
 - **`not_searched` in the result of `search_text`:** the text files over `WithMaxFileBytes`, and the files and
-  directories that cannot be read. It has at most 100 paths; `not_searched_truncated` is `true` when there are more.
+  directories that cannot be read. The tool reads the start of each larger file to tell text from binary. The list has
+  at most 100 paths; `not_searched_truncated` is `true` when there are more.
 
 ### read_media
 
@@ -232,7 +233,9 @@ executable. Worktree functions are for host code. The inspection tools are for t
 - **`git_log`**: returns `DefaultLogLimit = 20` commits (capped at `MaxLogLimit = 100`) formatted as
   `hash<TAB>author-ISO<TAB>subject`, with optional relative `path`.
 - **Environment**: `PATH`, `HOME`, `TMPDIR`, `LANG` and `LC_ALL` from the host, plus `GIT_TERMINAL_PROMPT=0`,
-  `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=<devnull>` and `GIT_LITERAL_PATHSPECS=1`.
+  `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=<devnull>`, `GIT_LITERAL_PATHSPECS=1` and
+  `GIT_OPTIONAL_LOCKS=0`. With the last one, `git status` does not take `index.lock`. `git diff` still takes it for a
+  moment when only the timestamp of a file changed.
 - **Flags**: `--no-pager` and `-c core.fsmonitor=false`, and `-c core.hooksPath=<devnull>`, so that hooks do not run.
 - **Paths**: a leading `-` or `:`, absolute paths, `..`, backslashes and NUL bytes are rejected.
 

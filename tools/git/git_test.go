@@ -1,6 +1,7 @@
 package git_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -426,5 +427,38 @@ func TestGitDiffCapsUntrackedFiles(t *testing.T) {
 		if len(d.Untracked) != tc.want || !d.UntrackedTruncated || d.Untracked[0] != "æ 000.txt" {
 			t.Fatalf("limit %d: %d untracked files (truncated=%v): %q", tc.maxBytes, len(d.Untracked), d.UntrackedTruncated, d.Untracked)
 		}
+	}
+}
+
+// git status refreshes the index when a file's timestamp changed, unless optional locks are off.
+func TestGitStatusDoesNotWriteTheIndex(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q")
+	file, index := filepath.Join(repo, "a.txt"), filepath.Join(repo, ".git", "index")
+	if err := os.WriteFile(file, []byte("a\n"), 0o600); err != nil {
+		t.Fatalf("write a.txt: %v", err)
+	}
+	runGit(t, repo, "add", "a.txt")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(file, old, old); err != nil {
+		t.Fatalf("change the timestamp: %v", err)
+	}
+	before, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatalf("read the index: %v", err)
+	}
+	set, err := git.NewReadOnlyTools(repo, true)
+	if err != nil {
+		t.Fatalf("NewReadOnlyTools: %v", err)
+	}
+	if out, err := toolByName(t, set.Tools(), "git_status").Execute(context.Background(), json.RawMessage(`{}`)); err != nil || out.IsError {
+		t.Fatalf("git_status failed: out=%+v err=%v", out, err)
+	}
+	after, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatalf("read the index: %v", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("git_status wrote the index")
 	}
 }

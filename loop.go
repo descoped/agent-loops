@@ -597,6 +597,7 @@ func enforceToolMedia(out *ToolOutput, tracker *BudgetTracker, turnBlocks *int) 
 }
 
 // truncateToolOutput keeps the head and the tail: the error of a long log is at its end.
+// ToValidUTF8 removes a rune that is cut in half, and any other invalid bytes.
 func truncateToolOutput(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
