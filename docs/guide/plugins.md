@@ -57,7 +57,7 @@ tools, err := client.Tools(ctx, map[string]agentloops.Access{
 | `WithExtraEnv(kv...)` | None | `KEY=VALUE` entries. They override host variables of the same name. |
 | `WithRequestTimeout(d)` | `30s` (`DefaultRequestTimeout`) | Timeout of each JSON-RPC request. |
 | `WithMaxMessageBytes(n)` | `1 MiB` (`DefaultMaxMessageBytes`) | Maximum length of one JSON-RPC message in either direction. |
-| `WithClientInfo(name, ver)` | `"agent-loops"`, `"0.1.0"` | `clientInfo` advertised in `initialize`. |
+| `WithClientInfo(name, ver)` | `"agent-loops"`, `"0.1.1"` | `clientInfo` advertised in `initialize`. |
 
 - **Access flags:** `accessByTool[name]`, or else `*defaultAccess` if it is not `nil`, or else `DefaultToolAccess` (all
   four flags). Server annotations such as `readOnlyHint` are ignored. A tool with `DefaultToolAccess` triggers the
