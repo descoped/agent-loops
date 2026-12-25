@@ -227,8 +227,8 @@ executable. Worktree functions are for host code. The inspection tools are for t
   (`DefaultTimeout = 15s`).
 - **`git_status`**: runs `git status --porcelain=v1 -uall`.
 - **`git_diff`**: runs `git diff --no-ext-diff --no-textconv` with optional `staged` boolean and relative `path`. The
-  diff does not contain untracked files. Without `staged`, the result lists them in `untracked`: at most 100 paths, without
-  ignored files. `untracked_truncated` is `true` when there are more.
+  diff does not contain untracked files. Without `staged`, the result lists them in `untracked`: at most 100 paths,
+  without ignored files. `untracked_truncated` is `true` when there are more.
 - **`git_log`**: returns `DefaultLogLimit = 20` commits (capped at `MaxLogLimit = 100`) formatted as
   `hash<TAB>author-ISO<TAB>subject`, with optional relative `path`.
 - **Environment**: `PATH`, `HOME`, `TMPDIR`, `LANG` and `LC_ALL` from the host, plus `GIT_TERMINAL_PROMPT=0`,
