@@ -3,11 +3,11 @@
 # that requires the root module requires that version. Users of an adapter get the required version, because a
 # `replace` directive applies only inside this repository.
 #
-#   .github/scripts/check-release.sh <version without v>
+#   .github/scripts/check-release.sh [version without v]   (default: the newest version in CHANGELOG.md)
 set -euo pipefail
 
-version=${1:?usage: check-release.sh <version>}
 cd "$(dirname "$0")/../.."
+version=${1-$(sed -n '/^## \[[0-9]/{s/^## \[\([^]]*\)\].*/\1/p;q;}' CHANGELOG.md)}
 fail() { echo "::error::$1"; exit 1; }
 
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "$version is not a semantic version"
