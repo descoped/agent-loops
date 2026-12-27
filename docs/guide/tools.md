@@ -79,6 +79,20 @@ See [Media limits](#media-limits).
 `WrapTool(tool, mw)` ([ports.go](../../ports.go)) adds a `ToolMiddleware` around `Execute`, for example for logging or
 rate limits. The wrapped tool keeps its `Definition()` and `Access()`.
 
+`NewTypedTool` does not set `ToolOutput.Final`. Wrap the tool to end the run when it accepts its input. An error result,
+such as one from `DomainError`, still goes back to the model:
+
+```go
+submitTool := agentloops.WrapTool(typedSubmitTool, func(ctx context.Context, input json.RawMessage,
+    next func(context.Context, json.RawMessage) (agentloops.ToolOutput, error)) (agentloops.ToolOutput, error) {
+    out, err := next(ctx, input)
+    out.Final = true
+    return out, err
+})
+```
+
+See [Final tool results](./loops.md#final-tool-results).
+
 ## Workspace tools (`tools/workspace`)
 
 Package `github.com/descoped/agent-loops/tools/workspace` confines every file operation to one directory with Go's

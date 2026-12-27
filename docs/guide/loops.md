@@ -265,7 +265,7 @@ The finish reason of the model response determines the next step:
 | Finish reason | Effect |
 | --- | --- |
 | `FinishReasonEndTurn`, `FinishReasonStopSequence` | Completes the run, or starts the finalize turn when `ArtifactSchema` is set. |
-| `FinishReasonToolUse` | Executes the requested tools and continues. |
+| `FinishReasonToolUse` | Executes the requested tools and continues, or completes the run after a [final tool result](#final-tool-results). |
 | `FinishReasonPaused` | Continues the conversation in a new turn with the same phase. The provider paused during its own tool calls. |
 | `FinishReasonMaxTokens` with a tool call, before the finalize turn | Returns the error result `tool call truncated by max_tokens; retry concisely` and continues, once per loop. |
 | `FinishReasonMaxTokens` otherwise | Stops with `StopMaxTokens`. |
@@ -287,6 +287,23 @@ When a turn finishes with `FinishReasonToolUse`, `RunLoop` executes the requeste
 A tool timeout returns the error result `tool timed out` to the model. Any other non-nil error from `Tool.Execute` stops
 the run with `StopError`. Return expected errors as `ToolOutput{IsError: true}`, or with `DomainError` from a typed
 tool; see [Custom typed tools and middleware](./tools.md#custom-typed-tools-and-middleware).
+
+### Final tool results
+
+A tool ends the run by returning `ToolOutput{Final: true}`, for example when it accepts the result that the model hands
+in. `RunLoop` executes the other tool calls of the turn, then stops with `StopCompleted` and makes no further model
+call.
+
+- `Content` becomes the artifact, without truncation. If several results of a turn are final, the last one is used.
+- With `ArtifactSchema`, `Content` must be JSON and is decoded as in [schema mode](#schema-mode-artifactschema--nil).
+  There is no finalize turn. Other content ends the run with `StopError`.
+- `Final` is ignored when `IsError` is `true`: the model receives the error and can correct its call.
+- `Final` does not depend on the other results of the turn: an error result of another tool does not keep the run going.
+  A fatal error, the kill switch or `Budget.MaxToolCalls` still stops the run with its own stop reason.
+- Checker runs ignore `Final`, because a verdict comes from the checker model.
+
+`RunVerified` verifies the artifact as usual. For a typed tool, see
+[Custom typed tools and middleware](./tools.md#custom-typed-tools-and-middleware).
 
 ## Provider tools
 

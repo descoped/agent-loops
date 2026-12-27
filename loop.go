@@ -14,9 +14,7 @@ import (
 	llmclient "github.com/descoped/llm-client/go"
 )
 
-const (
-	finalizeUserPrompt = "Return the final artifact."
-)
+const finalizeUserPrompt = "Return the final artifact."
 
 // LoopConfig configures a bounded append-only agent loop.
 type LoopConfig struct {
@@ -214,6 +212,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 			var turnEndAttrs map[string]any
 			defer func() { endTurnSpan(turnErr, turnEndAttrs) }()
 			setFail := func(r StopReason, err error) { turnErr, stopLoop = err, true; res = fail(r, err) }
+			finish := func(r StopReason, a Artifact, err error) { res.Artifact = a; setFail(r, err) }
 
 			var chunkCb func(llmclient.StreamingChunk)
 			if target.Stream && cfg.OnChunk != nil {
@@ -283,8 +282,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				setFail(StopMaxTokens, nil)
 			case llmclient.FinishReasonToolUse:
 				if finalizing && finalizeCoerced {
-					res.StopReason, res.Artifact, res.Err = extractArtifact(resp, cfg.ArtifactSchema, coerceTool)
-					turnErr, stopLoop = res.Err, true
+					finish(extractArtifact(resp, cfg.ArtifactSchema, coerceTool))
 					return
 				}
 				uses := resp.ToolUses()
@@ -292,6 +290,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 					setFail(StopError, errors.New("tool_use finish reason with no tool_use blocks"))
 					return
 				}
+				var final *ToolOutput
 				results, errs, turnMediaBlocks := make([]llmclient.ToolResultBlock, 0, len(uses)), 0, 0
 				for _, call := range uses {
 					if r, err, stopped := checkRunLive(gctx, ks, sink, runID, threadID, turn); stopped {
@@ -299,8 +298,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 						return
 					}
 					if coerceTool != "" && call.Name == coerceTool {
-						res.StopReason, res.Artifact, res.Err = extractArtifact(resp, cfg.ArtifactSchema, coerceTool)
-						turnErr, stopLoop = res.Err, true
+						finish(extractArtifact(resp, cfg.ArtifactSchema, coerceTool))
 						return
 					}
 					if !tracker.RecordToolCall() {
@@ -345,6 +343,8 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 					outcome := "ok"
 					if out.IsError {
 						errs, outcome = errs+1, "domain_error"
+					} else if out.Final && !isChecker { // a verdict comes from the checker model, never from its tools
+						final = &out
 					}
 					outText := truncateToolOutput(out.Content, cfg.Budget.EffectiveMaxToolOutputBytes())
 					endToolSpan(nil, map[string]any{"outcome": outcome, "output_bytes": len(outText), "truncated": len(out.Content) > len(outText), "media_bytes": toolDetails["media_bytes"]})
@@ -356,18 +356,16 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 					return
 				}
 				convMsgs, phase = append(convMsgs, msg), TurnPhaseToolFollowup
-				if errs > 0 {
-					toolErrs += errs
-				} else {
+				if errs == 0 {
 					toolErrs = 0
+				}
+				toolErrs += errs
+				if final != nil {
+					finish(decodeArtifact([]byte(final.Content), cfg.ArtifactSchema))
 				}
 			case llmclient.FinishReasonPaused:
 			case llmclient.FinishReasonEndTurn, llmclient.FinishReasonStopSequence:
-				if cfg.ArtifactSchema == nil {
-					res.StopReason, res.Artifact, stopLoop = StopCompleted, Artifact{Format: "text", Content: resp.Text()}, true
-					return
-				}
-				if !finalizing {
+				if cfg.ArtifactSchema != nil && !finalizing {
 					finalizing, phase, convMsgs = true, TurnPhaseFinalize, append(convMsgs, llmclient.UserMessage(finalizeUserPrompt))
 					return
 				}
@@ -375,8 +373,7 @@ func RunLoop(ctx context.Context, cfg LoopConfig, req RunRequest) (res RunResult
 				if finalizeCoerced {
 					finCoerce = coerceTool
 				}
-				res.StopReason, res.Artifact, res.Err = extractArtifact(resp, cfg.ArtifactSchema, finCoerce)
-				turnErr, stopLoop = res.Err, true
+				finish(extractArtifact(resp, cfg.ArtifactSchema, finCoerce))
 			default:
 				setFail(StopError, fmt.Errorf("unexpected finish reason %T", resp.FinishReason))
 			}
@@ -475,8 +472,16 @@ func extractArtifact(resp *llmclient.LlmResponse, schema *ArtifactSchema, coerce
 			return StopError, Artifact{}, err
 		}
 	}
+	return decodeArtifact(raw, schema)
+}
+
+// decodeArtifact returns raw as plain text without a schema, and requires JSON with one.
+func decodeArtifact(raw []byte, schema *ArtifactSchema) (StopReason, Artifact, error) {
+	if schema == nil {
+		return StopCompleted, Artifact{Format: "text", Content: string(raw)}, nil
+	}
 	if !json.Valid(raw) {
-		return StopError, Artifact{}, errors.New("finalize response is not valid JSON")
+		return StopError, Artifact{}, errors.New("artifact is not valid JSON")
 	}
 	format := cmp.Or(strings.TrimSpace(schema.Format), "json")
 	var probe map[string]any

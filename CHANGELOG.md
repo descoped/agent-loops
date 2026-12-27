@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A tool can end the run with its result.** `ToolOutput.Final` ends `RunLoop` with `StopCompleted` after the other tool
+  calls of the turn, without another model call. The content of the result is the artifact. An error result is never
+  final, and checker runs ignore the field.
+
 ### Changed
 
 - **Long tool results keep their tail.** `run_command` and `RunLoop` kept only the head of a long output, so the error at

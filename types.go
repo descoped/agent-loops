@@ -187,6 +187,10 @@ type ToolOutput struct {
 	// Media holds images/documents returned by the tool; bounded by Budget media byte/block limits and rejected when IsError is true.
 	Media []llmclient.MediaBlock
 	Data  map[string]any
+	// Final ends the loop: the other tool calls of the turn still run, then RunLoop returns StopCompleted with Content
+	// as the artifact and makes no further model call. Content must be JSON when LoopConfig.ArtifactSchema is set.
+	// Ignored when IsError is true and in checker runs.
+	Final bool
 }
 
 type KillStatus struct {

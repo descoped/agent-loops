@@ -87,6 +87,11 @@ func (c *Checker) Verify(ctx context.Context, artifact agentloops.Artifact, fact
 		})
 	}
 
+	// The verdict comes from the checker model: a tool that also serves the maker must not end this loop with its result.
+	tools := make([]agentloops.Tool, len(c.cfg.Tools))
+	for i, t := range c.cfg.Tools {
+		tools[i] = agentloops.WrapTool(t, clearFinal)
+	}
 	runID := c.cfg.Name
 	if sr, ok := agentloops.SharedRunFromContext(ctx); ok && sr.RunID != "" {
 		runID = sr.RunID
@@ -96,7 +101,7 @@ func (c *Checker) Verify(ctx context.Context, artifact agentloops.Artifact, fact
 		Router:         c.cfg.Router,
 		SingleProvider: c.cfg.SingleProvider,
 		TurnSelector:   c.cfg.TurnSelector,
-		Tools:          c.cfg.Tools,
+		Tools:          tools,
 		ArtifactSchema: verdictArtifactSchema(),
 		Budget:         c.cfg.Budget,
 		KillSwitch:     c.cfg.KillSwitch,
@@ -142,6 +147,12 @@ func (c *Checker) Verify(ctx context.Context, artifact agentloops.Artifact, fact
 	default:
 		return agentloops.Verdict{}, fmt.Errorf("checker stopped with unexpected reason %q", res.StopReason)
 	}
+}
+
+func clearFinal(ctx context.Context, input json.RawMessage, next func(context.Context, json.RawMessage) (agentloops.ToolOutput, error)) (agentloops.ToolOutput, error) {
+	out, err := next(ctx, input)
+	out.Final = false
+	return out, err
 }
 
 func validateReadOnlyTools(tools []agentloops.Tool) error {
