@@ -199,6 +199,39 @@ func TestCheckerRefusesNonReadOnlyTools(t *testing.T) {
 	}
 }
 
+type finalTool struct{ stubTool }
+
+func (finalTool) Execute(context.Context, json.RawMessage) (agentloops.ToolOutput, error) {
+	return agentloops.ToolOutput{Content: `{"passed":true,"summary":"from the tool","issues":[]}`, Final: true}, nil
+}
+
+// Outside RunVerified the loop does not know that it runs a checker, so Checker itself must ignore ToolOutput.Final.
+func TestCheckerVerdictNeverComesFromFinalToolResult(t *testing.T) {
+	prov := &scriptedProvider{
+		kind: llmclient.ProviderKindOpenAI,
+		caps: llmclient.NewChatCapabilitySet(llmclient.CapabilityToolUse, llmclient.CapabilityStructuredOutputs),
+		resps: []llmclient.LlmResponse{
+			{Content: []llmclient.ContentBlock{llmclient.ToolUseBlock{ID: "1", Name: "inspect"}}, FinishReason: llmclient.FinishReasonToolUse{}},
+			{Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: "Checked."}}, FinishReason: llmclient.FinishReasonEndTurn{}},
+			{Content: []llmclient.ContentBlock{llmclient.TextBlock{Text: `{"passed":false,"summary":"from the model","issues":[]}`}}, FinishReason: llmclient.FinishReasonEndTurn{}},
+		},
+	}
+	chk, err := verify.NewChecker(verify.CheckerConfig{
+		SingleProvider: prov,
+		TurnSelector:   agentloops.StaticTurn("gpt-5.4", 256),
+		Instructions:   agentloops.TrustedString("Verify artifact."),
+		Tools:          []agentloops.Tool{finalTool{stubTool{name: "inspect"}}},
+		Budget:         agentloops.Budget{MaxTurns: 4},
+	})
+	if err != nil {
+		t.Fatalf("NewChecker: %v", err)
+	}
+	v, err := chk.Verify(context.Background(), agentloops.Artifact{Format: "text", Content: "draft"}, nil)
+	if err != nil || v.Passed || v.Summary != "from the model" {
+		t.Fatalf("verdict = %+v, err = %v, want the model's failed verdict", v, err)
+	}
+}
+
 func TestCheckerStructuredOutputAndCoerceViaToolUse(t *testing.T) {
 	fs := store.NewMemoryFactStore()
 	_ = fs.Append(context.Background(), agentloops.Fact{ID: "f-1", Subject: "svc", Predicate: "status", Object: "ok", Source: "log"})

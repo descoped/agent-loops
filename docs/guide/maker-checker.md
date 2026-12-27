@@ -234,6 +234,7 @@ checker, err := verify.NewChecker(verify.CheckerConfig{
 - `NewChecker` and `Verify` refuse a `nil` tool and any tool with `AccessWrite`, `AccessExec` or `AccessEgress`.
 - The artifact and the cited facts reach the model as `Untrusted` context with the sources `"maker-artifact"` and
   `"cited-facts"`. Only `Instructions` reaches the system message.
+- A tool result with `ToolOutput.Final` does not end the checker loop: the verdict always comes from the model.
 - Inside `RunVerified`, checker turns cannot set `TurnTarget.ProviderOptions`.
 - `StopMaxTurns` and `StopMaxTokens` of the checker loop become `ErrCheckerBudgetExhausted`.
 

@@ -219,6 +219,9 @@ unknown fields, trailing data and any other `version`. A failed call returns `"o
 A tool that reports an error to the model returns `"ok": true` with `"is_error": true`. `"ok": false` is a fatal error
 and ends the run.
 
+A plugin cannot set `ToolOutput.Final`, and neither can an MCP server. Only the host decides that a result ends the run,
+with [`WrapTool`](./tools.md#custom-typed-tools-and-middleware).
+
 ### Media output
 
 `output.media` is a list of images and documents. The host forwards them as `ToolOutput.Media`:
