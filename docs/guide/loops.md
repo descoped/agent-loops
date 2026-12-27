@@ -294,7 +294,8 @@ A tool ends the run by returning `ToolOutput{Final: true}`, for example when it 
 in. `RunLoop` executes the other tool calls of the turn, then stops with `StopCompleted` and makes no further model
 call.
 
-- `Content` becomes the artifact, without truncation. If several results of a turn are final, the last one is used.
+- `Content` becomes the artifact, without truncation. `Media` and `Data` are in `RunResult.Messages`, not in the
+  artifact. If several results of a turn are final, the last one is used.
 - With `ArtifactSchema`, `Content` must be JSON and is decoded as in [schema mode](#schema-mode-artifactschema--nil).
   There is no finalize turn. Other content ends the run with `StopError`.
 - `Final` is ignored when `IsError` is `true`: the model receives the error and can correct its call.
