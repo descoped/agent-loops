@@ -66,6 +66,9 @@ jobs:
             --disallowedTools "Agent"
             --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # GitHub Apps whose pull requests are reviewed. List only an App that exists and belongs to descoped:
+          # anyone can register a free name.
+          allowed_bots: "descoped-maintenance"
           prompt: |
             Review this PR. Read .claude/CLAUDE.md first and review against its invariants.
 
