@@ -102,8 +102,8 @@ Subpackages import the root package, never the reverse. `adapters/*/go.mod` buil
 One version for the root module and all adapters. Only on the owner's word:
 
 1. Pull request: `## [Unreleased]` in `CHANGELOG.md` becomes `## [X.Y.Z] - date`, and every `adapters/*/go.mod` that
-   requires the root module requires `vX.Y.Z`. Check with `.github/scripts/check-release.sh X.Y.Z`. Merge and wait for CI
-   on `main`.
+   requires the root module requires `vX.Y.Z`. Check with `.github/scripts/check-release.sh X.Y.Z`; the CI job
+   `Release files` runs it for the newest version in the changelog. Merge and wait for CI on `main`.
 2. Dry run: `gh workflow run release.yml -f version=X.Y.Z`. It must pass before the tag: a published version of a Go
    module cannot be changed or withdrawn.
 3. Tag `vX.Y.Z` on `main` and push it. `release.yml` tags the adapters on the same commit, installs every module from
