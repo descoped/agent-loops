@@ -11,34 +11,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **A tool can end the run with its result.** `ToolOutput.Final` ends `RunLoop` with `StopCompleted` after the other tool
-  calls of the turn, without another model call. The content of the result is the artifact. An error result is never
-  final, and checker runs ignore the field.
+- **Final tool results:** `ToolOutput.Final` ends `RunLoop` with `StopCompleted` after the other tool calls of the
+  turn, without another model call. The content of the result is the artifact. Error results are never final, and
+  checker runs ignore the field.
 
 ### Changed
 
-- **Long tool results keep their tail.** `run_command` and `RunLoop` kept only the head of a long output, so the error at
-  the end of a build log was lost. Both now keep the head and the tail, with the full size between them. `run_command`
-  also returns `stdout_bytes` and `stderr_bytes` for truncated streams.
-- **`search_text` reports what it did not search:** text files over the size limit, and files and directories that cannot
-  be read, are listed in `not_searched`.
-- **`git_diff` reports untracked files:** an unstaged diff lists them in `untracked`.
-- **`git_status` no longer takes `index.lock`,** so it cannot make a git command of the host fail.
-- The descriptions of `search_text` and `git_diff` changed, so cassettes recorded with these tools must be recorded again.
+- **Head and tail truncation for long tool output:** `run_command` and `RunLoop` truncate the middle of a long output
+  and insert its full size there. Before, they removed the end, which often contains the error of a build log.
+  `run_command` also returns `stdout_bytes` and `stderr_bytes` for truncated streams.
+- **`search_text` lists skipped files in `not_searched`:** text files over the size limit, and files and directories
+  that cannot be read.
+- **`git_diff` lists untracked files in `untracked`** when the diff is unstaged.
+- **`git_status` runs without `index.lock`.** Before, the lock could make a concurrent git command of the host fail.
+- **Changed tool descriptions:** `search_text` and `git_diff` have new descriptions. Record cassettes that use these
+  tools again.
 
 ### Security
 
-- **`v0.1.0` is retracted.** Untrusted text could leave its `<untrusted>` frame in that version; `v0.1.1` fixed it. The
-  `go` command no longer selects `v0.1.0` by default and warns programs that still require it.
+- **Retracted `v0.1.0`** because of the prompt injection vulnerability fixed in `v0.1.1`. The `go` command does not
+  select `v0.1.0` by default and prints a warning for programs that require it.
 
 ## [0.1.1] - 2026-12-25
 
 ### Security
 
-- **Untrusted content stays in its frame.** Untrusted text could end its own `<untrusted>` frame, so the text after it
-  stood outside: with certain Unicode characters before a closing tag in `Content`, or with a closing tag in `Source`.
-  The same characters could also cause a panic. All programs that pass external text as `Untrusted` or call
-  `FormatUntrusted` should upgrade.
+- **Fixed a prompt injection vulnerability in `v0.1.0`:** untrusted text could close the `<untrusted>` delimiter, so
+  the model received the text after it outside the delimiters. Two inputs caused it: certain Unicode characters before
+  a closing tag in `Content`, and a closing tag in `Source`. The same Unicode characters could also cause a panic.
+  Upgrade to `v0.1.1` or later if your program passes external text as `Untrusted` or calls `FormatUntrusted`.
 
 ## [0.1.0] - 2026-12-24
 

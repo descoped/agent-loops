@@ -60,8 +60,8 @@ file contents here
 1. Computes the SHA-256 hex digest of the original `u.Content` bytes and records it in `sha256="..."`.
 2. Sanitizes `u.Source` by escaping `"` as `&quot;` and replacing `\r` and `\n` with spaces (defaulting empty source to
    `"unknown"`).
-3. Scans `u.Content` case-insensitively and replaces `<` with `&lt;` on any embedded `<untrusted` or `</untrusted`
-   sequence so injected content cannot close or forge the frame.
+3. Scans `u.Source` and `u.Content` case-insensitively and replaces `<` with `&lt;` on any embedded `<untrusted` or
+   `</untrusted` sequence, so injected text cannot close or forge the delimiters.
 
 The frame marks the content as data. It does not guarantee that a model ignores instructions in it, so also restrict
 the tools with [access flags](#tool-access-bitmask).

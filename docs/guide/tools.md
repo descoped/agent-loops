@@ -190,7 +190,7 @@ defer func() { _ = ws.Close() }()
 | `WithMaxWriteBytes(n)` | `256 KiB` (`DefaultMaxWriteBytes`) | Maximum file size for `write_file` and `edit_file`. |
 | `WithAllowedCommands(cmds...)` | Empty (`run_command` omitted) | Adds `run_command` for these executable names, without path separators. |
 | `WithEnvAllowlist(keys...)` | `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL` | Additional host environment variables passed to the command. |
-| `WithMaxCommandOutputBytes(n)` | `64 KiB` (`DefaultMaxCommandOutputBytes`) | Maximum captured bytes of stdout and of stderr. Longer output keeps its head and its tail. |
+| `WithMaxCommandOutputBytes(n)` | `64 KiB` (`DefaultMaxCommandOutputBytes`) | Maximum captured bytes of stdout and of stderr. Longer output is truncated in the middle. |
 | `WithCommandTimeout(d)` | `30s` (`DefaultCommandTimeout`) | Timeout of one `run_command` call. |
 
 **`write_file` and `edit_file`**
