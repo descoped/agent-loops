@@ -136,7 +136,8 @@ value via `TrustedString` or `LoadTrustedFS`, ensuring only app-owned text enter
 
 External data such as workspace files, web responses, or prior verification issues passed alongside a task without
 mixing into system instructions. Represented by `Untrusted{Source, Content}` in `Prompt.Context` and wrapped by
-`FormatUntrusted` so embedded text cannot escape its frame. See [Prompts and tool access](guide/prompts-and-access.md).
+`FormatUntrusted` so embedded text cannot close the `<untrusted>` delimiter. See
+[Prompts and tool access](guide/prompts-and-access.md).
 
 ## Verifier
 
