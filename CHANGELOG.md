@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`git_status` no longer takes `index.lock`,** so it cannot make a git command of the host fail.
 - The descriptions of `search_text` and `git_diff` changed, so cassettes recorded with these tools must be recorded again.
 
+### Security
+
+- **`v0.1.0` is retracted.** Untrusted text could leave its `<untrusted>` frame in that version; `v0.1.1` fixed it. The
+  `go` command no longer selects `v0.1.0` by default and warns programs that still require it.
+
 ## [0.1.1] - 2026-12-25
 
 ### Security
