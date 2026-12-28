@@ -15,6 +15,7 @@ on:
       - '.github/scripts/**'
       - '!**/*.md'
       - 'CHANGELOG.md'
+      - 'docs/guide/plugins.md'
   pull_request:
     branches: [main]
     paths:
@@ -29,6 +30,7 @@ on:
       - '.github/scripts/**'
       - '!**/*.md'
       - 'CHANGELOG.md'
+      - 'docs/guide/plugins.md'
   workflow_dispatch:
 
 permissions:
@@ -39,7 +41,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Fails when a release pull request changes the changelog or the adapter modules, but not both.
+  # Fails when a release pull request does not set the version everywhere it is written.
   release-files:
     name: Release files
     runs-on: ubuntu-latest
@@ -50,7 +52,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check the changelog and the adapter modules
+      - name: Check the changelog, the adapter modules and the version strings
         run: .github/scripts/check-release.sh
 
   go:
