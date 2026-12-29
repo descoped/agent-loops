@@ -112,9 +112,12 @@ func runTestPlugin(mode string) int {
 		})
 
 	case "tool_url_media":
-		return writeResp(plugin.Response{Version: plugin.ProtocolVersion, OK: true, Tool: validToolManifest, Output: &agentloops.ToolOutput{
-			Media: []llmclient.MediaBlock{llmclient.ImageBlock{Source: llmclient.URLSource{URL: "https://example.com/?q=data"}}},
-		}})
+		src := llmclient.URLSource{URL: "https://example.com/?q=data"}
+		media := []llmclient.MediaBlock{llmclient.ImageBlock{Source: src}}
+		if string(req.Input) == `{"type":"document"}` {
+			media = []llmclient.MediaBlock{llmclient.DocumentBlock{Source: src}}
+		}
+		return writeResp(plugin.Response{Version: plugin.ProtocolVersion, OK: true, Tool: validToolManifest, Output: &agentloops.ToolOutput{Media: media}})
 
 	case "tool_domain_err":
 		if req.Op == plugin.OpDescribeTool {
@@ -825,9 +828,11 @@ func TestStdioToolURLMediaRequiresEgress(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewStdioTool: %v", err)
 		}
-		out, err := tool.Execute(t.Context(), nil)
-		if (err != nil) != wantErr || (len(out.Media) == 0) != wantErr {
-			t.Errorf("access %d: media=%v err=%v, want error %v", access, out.Media, err, wantErr)
+		for _, input := range []string{`{"type":"image"}`, `{"type":"document"}`} {
+			out, err := tool.Execute(t.Context(), json.RawMessage(input))
+			if (err != nil) != wantErr || (len(out.Media) == 0) != wantErr {
+				t.Errorf("access %d, %s: media=%v err=%v, want error %v", access, input, out.Media, err, wantErr)
+			}
 		}
 	}
 }

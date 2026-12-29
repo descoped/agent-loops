@@ -153,7 +153,7 @@ func CheckMediaAccess(out agentloops.ToolOutput, access agentloops.Access) error
 			src = m.Source
 		}
 		if _, ok := src.(llmclient.Base64Source); !ok {
-			return fmt.Errorf("plugin output media[%d] has a url, which requires AccessEgress", i)
+			return fmt.Errorf("plugin output media[%d] is not base64 data, which requires AccessEgress", i)
 		}
 	}
 	return nil
