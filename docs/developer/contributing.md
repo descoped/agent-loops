@@ -70,12 +70,14 @@ See [Architecture and module layout](./architecture.md#placement-of-new-code) fo
 ## CI workflows
 
 [ci.yml](../../.github/workflows/ci.yml) runs on pull requests and pushes to `main` that change Go files, `go.mod`,
-`go.sum`, `.golangci.yml`, the `justfile` or `ci.yml`. It also supports manual runs.
+`go.sum`, `.golangci.yml`, the `justfile`, `ci.yml`, non-Markdown files in `.github/scripts/`, `CHANGELOG.md` or
+`docs/guide/plugins.md`. It also supports manual runs.
 
 | Job | Matrix | Checks |
 | --- | --- | --- |
 | `go` | `floor` (Go version of `go.mod`), `latest` (stable Go) | `gofmt`, `go vet`, race tests and both enforced limits; `golangci-lint` in `latest` only |
 | `adapters` | One entry per directory in `adapters/`, on stable Go | `go vet`, race tests, `CGO_ENABLED=0` tests and `golangci-lint`, all with `GOWORK=off` |
+| `release-files` | none | `.github/scripts/check-release.sh`: changelog, adapter modules and version strings |
 
 [claude.yml](../../.github/workflows/claude.yml) posts an automated review when a pull request is opened or reopened.
 Later pushes do not start a new review. Pull requests that change only `docs/`, `site/` or other excluded paths get no
