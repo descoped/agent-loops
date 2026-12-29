@@ -88,6 +88,11 @@ func TestIsBlockedIP(t *testing.T) {
 		"169.254.0.1",
 		"fe80::1",
 		"fe80::1%eth0",
+		// Azure platform services & deprecated IPv6 site-local
+		"168.63.129.16",
+		"::ffff:168.63.129.16",
+		"fec0::1",
+		"feff::1",
 		// IPv4-mapped & IPv4-compatible IPv6
 		"::ffff:169.254.169.254",
 		"::ffff:127.0.0.1",
@@ -117,6 +122,8 @@ func TestIsBlockedIP(t *testing.T) {
 		"240.0.0.1",
 		"255.255.255.255",
 		"2001:db8::1",
+		"3fff::1",
+		"5f00::1",
 		"64:ff9b::169.254.169.254",
 	}
 
@@ -138,6 +145,7 @@ func TestIsBlockedIP(t *testing.T) {
 		"93.184.216.34",
 		"1.1.1.1",
 		"8.8.8.8",
+		"168.63.129.17",
 		"2606:2800:220:1:248:1893:25c8:1946",
 		"2001:4860:4860::8888",
 		"::ffff:93.184.216.34",

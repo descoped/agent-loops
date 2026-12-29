@@ -412,6 +412,9 @@ func (t *WasmTool) Execute(ctx context.Context, input json.RawMessage) (agentloo
 	if resp.Output == nil {
 		return agentloops.ToolOutput{}, fmt.Errorf("wasm tool %q returned ok without output", t.def.Name)
 	}
+	if err := plugin.CheckMediaAccess(*resp.Output, t.access); err != nil {
+		return agentloops.ToolOutput{}, fmt.Errorf("wasm tool %q: %w", t.def.Name, err)
+	}
 	return *resp.Output, nil
 }
 

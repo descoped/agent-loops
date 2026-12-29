@@ -364,6 +364,9 @@ func (t *stdioTool) Execute(ctx context.Context, input json.RawMessage) (agentlo
 	if resp.Output == nil {
 		return agentloops.ToolOutput{}, fmt.Errorf("plugin tool %q returned ok without output", t.def.Name)
 	}
+	if err := CheckMediaAccess(*resp.Output, t.access); err != nil {
+		return agentloops.ToolOutput{}, fmt.Errorf("plugin tool %q: %w", t.def.Name, err)
+	}
 	return *resp.Output, nil
 }
 

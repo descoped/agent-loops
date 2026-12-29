@@ -138,6 +138,27 @@ func (w wireResponse) toResponse() (Response, error) {
 	return r, nil
 }
 
+// CheckMediaAccess refuses media with a URL from a plugin tool without AccessEgress. The model provider requests the URL,
+// so the plugin could otherwise send data to any server.
+func CheckMediaAccess(out agentloops.ToolOutput, access agentloops.Access) error {
+	if access&agentloops.AccessEgress != 0 {
+		return nil
+	}
+	for i, mb := range out.Media {
+		var src llmclient.MediaSource
+		switch m := mb.(type) {
+		case llmclient.ImageBlock:
+			src = m.Source
+		case llmclient.DocumentBlock:
+			src = m.Source
+		}
+		if _, ok := src.(llmclient.Base64Source); !ok {
+			return fmt.Errorf("plugin output media[%d] has a url, which requires AccessEgress", i)
+		}
+	}
+	return nil
+}
+
 // MarshalJSON encodes Response using canonical snake_case wire field names.
 func (r Response) MarshalJSON() ([]byte, error) {
 	w := wireResponse{

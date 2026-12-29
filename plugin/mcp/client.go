@@ -823,10 +823,10 @@ func buildScrubbedEnv(allowlist, extra []string) ([]string, error) {
 			envMap[k] = v
 		}
 	}
-	for _, kv := range extra {
+	for i, kv := range extra {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok || strings.TrimSpace(k) == "" {
-			return nil, fmt.Errorf("invalid extra env entry %q: expected KEY=VALUE", kv)
+			return nil, fmt.Errorf("extra env[%d] must be a valid KEY=VALUE pair", i) // The entry can hold a secret.
 		}
 		envMap[k] = v
 	}

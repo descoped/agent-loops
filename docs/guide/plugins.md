@@ -244,7 +244,7 @@ with [`WrapTool`](./tools.md#custom-typed-tools-and-middleware).
 | --- | --- |
 | `type` | `image` or `document` |
 | `data` | Base64 content. Requires `media_type`. |
-| `url` | URL of the content. Set either `data` or `url`. |
+| `url` | URL of the content. Set either `data` or `url`. Requires `AccessEgress`: the model provider requests the URL. |
 | `filename` | Optional file name of a `document` |
 
 The host rejects a response with an invalid media entry. The base64 text counts towards `WithMaxOutputBytes`: raise it

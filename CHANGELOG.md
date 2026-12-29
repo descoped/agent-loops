@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Fixed a bypass of the `.git` write protection:** `write_file` and `edit_file` accepted other spellings of `.git`,
+  such as a name with an invisible Unicode character on HFS+ or `GIT~1` on Windows. A model could change `.git/config`,
+  which can make `git` run commands. Affects `v0.1.0` to `v0.3.0` on these file systems.
+- **Fixed data exfiltration through media URLs of plugins:** a stdio or WASM plugin tool without `AccessEgress` could
+  return media with a URL, which the model provider then requested. Such a result is now an error. Affects `v0.1.0` to
+  `v0.3.0`. Assign `AccessEgress` to a plugin tool that returns URLs.
+- **Fixed gaps in the SSRF address filter of `http_fetch`:** it now blocks the Azure platform address `168.63.129.16`,
+  IPv6 site-local addresses (`fec0::/10`), `3fff::/20` and `5f00::/16`. Affects `v0.1.0` to `v0.3.0`.
+- **Fixed a secret in an error message:** `mcp.NewStdioClient` printed a malformed `WithExtraEnv` entry with its value.
+  The error now has the index of the entry. Affects `v0.1.0` to `v0.3.0`.
+
 ## [0.3.0] - 2026-12-29
 
 ### Added
