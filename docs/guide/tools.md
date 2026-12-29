@@ -283,7 +283,7 @@ The model sets `url` and `method` (`GET` or `HEAD`). The result has `status_code
 | `WithMaxResponseBytes(n)` | `64 KiB` (`DefaultMaxResponseBytes`) | Maximum body size. A longer body is truncated. |
 | `WithMaxRedirects(n)` | `0` (`DefaultMaxRedirects`) | Maximum number of redirects. With `0`, a redirect response is an error. |
 | `WithAllowedHosts(hosts...)` | Unset (any public host) | Case-insensitive allowlist for the URL and every redirect. `host` matches any port, `host:port` one port. |
-| `WithUserAgent(ua)` | `"agent-loops-http-fetch/0.1"` | `User-Agent` header. |
+| `WithUserAgent(ua)` | `"agent-loops-http-fetch"` | `User-Agent` header. |
 | `WithHeaderProvider(fn)` | None | Adds request headers from the host. See [Authentication headers](#authentication-headers). |
 | `WithAllowHTTPForTesting(bool)` | `false` | Permits `http://` URLs in tests. |
 | `WithAllowLoopbackForTesting(bool)` | `false` | Permits loopback addresses (`127.0.0.0/8`, `::1`) in tests. |
