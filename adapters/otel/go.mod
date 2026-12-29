@@ -3,7 +3,7 @@ module github.com/descoped/agent-loops/adapters/otel
 go 1.26.0
 
 require (
-	github.com/descoped/agent-loops v0.2.0
+	github.com/descoped/agent-loops v0.3.0
 	github.com/descoped/llm-client/go v0.5.0
 	github.com/descoped/llm-client/otel/go v0.5.0
 	go.opentelemetry.io/otel v1.48.0
