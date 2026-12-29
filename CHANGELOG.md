@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Prompt cache write telemetry in `adapters/otel`:** the span attribute `gen_ai.usage.cache_write.input_tokens` and
-  the counter `gen_ai.client.inference.usage.cache_write.input_tokens`, for providers that report the count.
+- **Prompt cache write telemetry:** the observer of `llm-client/otel/go` `v0.5.0`, which `adapters/otel` uses, reports the
+  span attribute `gen_ai.usage.cache_write.input_tokens` and the counter
+  `gen_ai.client.inference.usage.cache_write.input_tokens`, for providers that return the count.
 
 ### Changed
 
