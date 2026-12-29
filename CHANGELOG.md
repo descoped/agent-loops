@@ -9,18 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Prompt cache write telemetry:** the observer of `llm-client/otel/go` `v0.5.0`, which `adapters/otel` uses, reports the
-  span attribute `gen_ai.usage.cache_write.input_tokens` and the counter
+- **Prompt cache write telemetry:** the observer of `llm-client/otel/go` `v0.5.0`, which `adapters/otel` uses, reports
+  the span attribute `gen_ai.usage.cache_write.input_tokens` and the counter
   `gen_ai.client.inference.usage.cache_write.input_tokens`, for providers that return the count.
 
 ### Changed
 
 - **Updated `llm-client` to `v0.5.0`,** and its OpenTelemetry package in `adapters/otel`. A program that also uses
   `llm-client` directly gets this version. `llmclient.TokenUsage` can no longer be compared with `==` or be a map key.
-
-### Security
-
-- **Retraction message of `v0.1.0`:** the warning of the `go` command names the prompt injection vulnerability.
+- **Retraction message of `v0.1.0`:** the warning of the `go` command names the prompt injection vulnerability that
+  `v0.1.1` fixed.
 
 ## [0.2.0] - 2026-12-28
 
