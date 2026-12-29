@@ -29,8 +29,8 @@ const (
 	DefaultMaxResponseBytes = 64 * 1024
 	// DefaultMaxRedirects is the default maximum number of HTTP redirects followed (0 = fail closed).
 	DefaultMaxRedirects = 0
-	// DefaultUserAgent is the default User-Agent header sent on outbound requests.
-	DefaultUserAgent = "agent-loops-http-fetch/0.1"
+	// DefaultUserAgent is the default User-Agent header sent on outbound requests. It has no version.
+	DefaultUserAgent = "agent-loops-http-fetch"
 )
 
 // blockedPrefixes enumerates non-public, special-purpose, reserved, and
