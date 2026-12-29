@@ -19,8 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Updated `llm-client` to `v0.5.0`,** and its OpenTelemetry package in `adapters/otel`. A program that also uses
   `llm-client` directly gets this version. `llmclient.TokenUsage` can no longer be compared with `==` or be a map key.
-- **Default `User-Agent` of `http_fetch`:** `agent-loops-http-fetch`, without a version. Before, it was
-  `agent-loops-http-fetch/0.1` in every release. `WithUserAgent` sets another value.
+- **Default `User-Agent` of `http_fetch`:** `DefaultUserAgent` in `tools/http` is now `agent-loops-http-fetch`, without a
+  version. Before, it was `agent-loops-http-fetch/0.1` in every release. `WithUserAgent` sets another value.
 - **Retraction message of `v0.1.0`:** the warning of the `go` command names the prompt injection vulnerability that
   `v0.1.1` fixed.
 
