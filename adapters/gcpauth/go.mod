@@ -3,7 +3,7 @@ module github.com/descoped/agent-loops/adapters/gcpauth
 go 1.26
 
 require (
-	github.com/descoped/llm-client/go v0.4.1
+	github.com/descoped/llm-client/go v0.5.0
 	golang.org/x/oauth2 v0.36.0
 )
 
