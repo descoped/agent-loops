@@ -80,7 +80,24 @@ jobs:
             - Harness tools: os.Root confinement and sorted output in tools/workspace; run_command, plugins and MCP start with a scrubbed environment and reap their process group; tools/http keeps its dial-time address guard, no proxy, no redirects by default, and injected headers stripped on a cross-origin redirect; adapters/s3 and adapters/gcs keep the same failure rules; FS CAS uses an O_CREATE|O_EXCL lock and atomic rename.
             - Secrets never in traces, errors, logs or fixtures; tests offline (cassettes recorded, never hand-written); open-source neutrality; GitHub Actions pinned by full commit SHA with a version comment; CHANGELOG.md and README.md match the code.
 
-            The tests are not run here; the CI workflow runs them. Distinguish CRITICAL (must fix before merge) from SUGGESTION (non-blocking). Post one concise PR review with file:line citations. If the PR is clean, say so plainly; do not manufacture issues. Complete the entire review within this run and post the consolidated review before ending; never end the turn while any review pass is deferred, backgrounded or promised for later.
+            The tests are not run here; the CI workflow runs them. Distinguish CRITICAL (must fix before merge) from SUGGESTION (non-blocking). Do not manufacture issues. Complete the entire review within this run and post it before ending; never end the turn while any review pass is deferred, backgrounded or promised for later.
+
+            Post one comment. A program reads it, so its final text has exactly this form:
+
+            ### PR review
+
+            ### CRITICAL
+
+            none
+
+            ### SUGGESTION
+
+            1. `CHANGELOG.md:8`: one finding on one line, with its file:line citation.
+
+            - Under each of the two headings write either the word none, or a numbered list from 1 with one line for each finding.
+            - Write nothing else: no other heading, no introduction, no list of what you checked, no verdict, no footer, no branch name and no link outside a finding.
+            - Decide first whether a finding is CRITICAL or a SUGGESTION, by its effect. Then word a SUGGESTION without critical, blocker, blocks, major, severe, high, must, vulnerability, broken, unsafe, hold, revert and "before merge": the program refuses these words there.
+            - You can keep a list of tasks while you work. Remove it from the final text.
           track_progress: true
 
       - name: Fail when the review did not post
