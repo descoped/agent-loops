@@ -583,11 +583,26 @@ func validateWritePath(p string) (string, error) {
 		return "", err
 	}
 	for _, seg := range strings.Split(clean, "/") {
-		if strings.EqualFold(seg, ".git") {
+		if isGitDirName(seg) {
 			return "", fmt.Errorf("invalid path %q: modifying .git metadata is not allowed", p)
 		}
 	}
 	return clean, nil
+}
+
+// isGitDirName reports whether a file system can resolve seg to ".git". HFS+ ignores some Unicode characters in names.
+// Windows ignores trailing dots and spaces, opens a stream of the directory after a colon, and has the short name GIT~1.
+func isGitDirName(seg string) bool {
+	seg = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 0x200C && r <= 0x200F, r >= 0x202A && r <= 0x202E, r >= 0x206A && r <= 0x206F, r == 0xFEFF:
+			return -1
+		}
+		return r
+	}, seg)
+	seg, _, _ = strings.Cut(seg, ":")
+	seg = strings.TrimRight(seg, ". ")
+	return strings.EqualFold(seg, ".git") || strings.EqualFold(seg, "git~1")
 }
 
 func ensureSafeParentDirs(root *os.Root, cleanPath string, create bool) error {

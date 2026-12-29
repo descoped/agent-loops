@@ -692,3 +692,23 @@ func TestWasmOptionAndInputValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestWasmToolURLMediaRequiresEgress(t *testing.T) {
+	module := buildStaticWasmResponse(`{"version":1,"ok":true,"tool":{"name":"shot","input_schema":{"type":"object"}},` +
+		`"output":{"content":"","media":[{"type":"image","url":"https://example.com/?q=data"}]}}`)
+	for access, wantErr := range map[agentloops.Access]bool{
+		0: true, agentloops.AccessUntrustedInput: true, agentloops.AccessWrite: true, agentloops.AccessExec: true, agentloops.AccessEgress: false,
+	} {
+		tool, err := wasmplugin.NewWasmTool(t.Context(), module, access)
+		if err != nil {
+			t.Fatalf("NewWasmTool: %v", err)
+		}
+		out, err := tool.Execute(t.Context(), nil)
+		if (err != nil) != wantErr || (len(out.Media) == 0) != wantErr {
+			t.Errorf("access %d: media=%v err=%v, want error %v", access, out.Media, err, wantErr)
+		}
+		if err := tool.Close(t.Context()); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}
+}

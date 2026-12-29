@@ -37,21 +37,22 @@ const (
 // potentially internal IPv4 and IPv6 ranges per IANA/RFC 6890.
 var blockedPrefixes = []netip.Prefix{
 	// IPv4 special-purpose ranges.
-	netip.MustParsePrefix("0.0.0.0/8"),       // Unspecified / "this network"
-	netip.MustParsePrefix("10.0.0.0/8"),      // RFC 1918 private
-	netip.MustParsePrefix("100.64.0.0/10"),   // RFC 6598 carrier-grade NAT
-	netip.MustParsePrefix("127.0.0.0/8"),     // Loopback
-	netip.MustParsePrefix("169.254.0.0/16"),  // Link-local & cloud IMDS
-	netip.MustParsePrefix("172.16.0.0/12"),   // RFC 1918 private
-	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
-	netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1 documentation
-	netip.MustParsePrefix("192.88.99.0/24"),  // 6to4 relay anycast (deprecated)
-	netip.MustParsePrefix("192.168.0.0/16"),  // RFC 1918 private
-	netip.MustParsePrefix("198.18.0.0/15"),   // Benchmarking
-	netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2 documentation
-	netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3 documentation
-	netip.MustParsePrefix("224.0.0.0/4"),     // Multicast
-	netip.MustParsePrefix("240.0.0.0/4"),     // Reserved & broadcast (255.255.255.255/32)
+	netip.MustParsePrefix("0.0.0.0/8"),        // Unspecified / "this network"
+	netip.MustParsePrefix("10.0.0.0/8"),       // RFC 1918 private
+	netip.MustParsePrefix("100.64.0.0/10"),    // RFC 6598 carrier-grade NAT
+	netip.MustParsePrefix("127.0.0.0/8"),      // Loopback
+	netip.MustParsePrefix("168.63.129.16/32"), // Azure platform services (WireServer); a public address that is internal to Azure
+	netip.MustParsePrefix("169.254.0.0/16"),   // Link-local & cloud IMDS
+	netip.MustParsePrefix("172.16.0.0/12"),    // RFC 1918 private
+	netip.MustParsePrefix("192.0.0.0/24"),     // IETF protocol assignments
+	netip.MustParsePrefix("192.0.2.0/24"),     // TEST-NET-1 documentation
+	netip.MustParsePrefix("192.88.99.0/24"),   // 6to4 relay anycast (deprecated)
+	netip.MustParsePrefix("192.168.0.0/16"),   // RFC 1918 private
+	netip.MustParsePrefix("198.18.0.0/15"),    // Benchmarking
+	netip.MustParsePrefix("198.51.100.0/24"),  // TEST-NET-2 documentation
+	netip.MustParsePrefix("203.0.113.0/24"),   // TEST-NET-3 documentation
+	netip.MustParsePrefix("224.0.0.0/4"),      // Multicast
+	netip.MustParsePrefix("240.0.0.0/4"),      // Reserved & broadcast (255.255.255.255/32)
 
 	// IPv6 special-purpose ranges.
 	netip.MustParsePrefix("::/96"),          // IPv4-compatible IPv6 (deprecated, includes ::/128)
@@ -62,8 +63,11 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("2001::/23"),      // IETF protocol assignments (Teredo, benchmarking, ORCHID)
 	netip.MustParsePrefix("2001:db8::/32"),  // Documentation
 	netip.MustParsePrefix("2002::/16"),      // 6to4
+	netip.MustParsePrefix("3fff::/20"),      // Documentation (RFC 9637)
+	netip.MustParsePrefix("5f00::/16"),      // Segment routing identifiers (RFC 9602)
 	netip.MustParsePrefix("fc00::/7"),       // Unique local address (ULA)
 	netip.MustParsePrefix("fe80::/10"),      // Link-local unicast
+	netip.MustParsePrefix("fec0::/10"),      // Site-local unicast (deprecated by RFC 3879)
 	netip.MustParsePrefix("ff00::/8"),       // Multicast
 }
 

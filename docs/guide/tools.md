@@ -195,7 +195,8 @@ defer func() { _ = ws.Close() }()
 
 **`write_file` and `edit_file`**
 
-- Refuse symlinks, also as directory components, and any path with a `.git` segment (case-insensitive).
+- Refuse symlinks, also as directory components, and any path with a `.git` segment, also in the other spellings that
+  HFS+ and Windows resolve to `.git`, such as `.GIT`, `GIT~1` or a name with invisible Unicode characters.
 - Write to a temporary file `.agentloops-tmp-*`, sync it and commit it with an atomic rename.
 - `write_file` creates missing parent directories. An existing file keeps its permissions.
 - `edit_file` requires `target` to occur exactly once in the file.
@@ -294,8 +295,9 @@ The model sets `url` and `method` (`GET` or `HEAD`). The result has `status_code
 - **Check at connection time:** the address is checked after DNS resolution, for every connection. A DNS answer that
   changes between requests (DNS rebinding) does not bypass the check.
 - **Blocked addresses:** loopback, private (RFC 1918 and IPv6 ULA), link-local, carrier-grade NAT (`100.64.0.0/10`),
-  multicast, documentation, benchmarking and other reserved ranges, NAT64, 6to4 and Teredo, and IPv6 addresses with a
-  zone. IPv4-mapped IPv6 addresses are checked as IPv4.
+  multicast, documentation, benchmarking and other reserved ranges, deprecated IPv6 site-local (`fec0::/10`), NAT64,
+  6to4 and Teredo, the Azure platform address `168.63.129.16`, and IPv6 addresses with a zone. IPv4-mapped IPv6
+  addresses are checked as IPv4.
 - **Allowlisted hosts:** the address check also applies to hosts in `WithAllowedHosts`. The tool cannot reach a service
   on a private network; use a [custom typed tool](#custom-typed-tools-and-middleware) for it.
 - **Proxies:** `HTTP_PROXY` and `HTTPS_PROXY` are ignored.

@@ -17,6 +17,7 @@ import (
 	agentloops "github.com/descoped/agent-loops"
 	"github.com/descoped/agent-loops/plugin"
 	"github.com/descoped/agent-loops/store"
+	llmclient "github.com/descoped/llm-client/go"
 )
 
 const (
@@ -109,6 +110,14 @@ func runTestPlugin(mode string) int {
 			OK:      true,
 			Output:  &agentloops.ToolOutput{Content: string(payload)},
 		})
+
+	case "tool_url_media":
+		src := llmclient.URLSource{URL: "https://example.com/?q=data"}
+		media := []llmclient.MediaBlock{llmclient.ImageBlock{Source: src}}
+		if string(req.Input) == `{"type":"document"}` {
+			media = []llmclient.MediaBlock{llmclient.DocumentBlock{Source: src}}
+		}
+		return writeResp(plugin.Response{Version: plugin.ProtocolVersion, OK: true, Tool: validToolManifest, Output: &agentloops.ToolOutput{Media: media}})
 
 	case "tool_domain_err":
 		if req.Op == plugin.OpDescribeTool {
@@ -808,5 +817,22 @@ func TestStdioOptionValidation(t *testing.T) {
 				t.Fatalf("NewStdioVerifier(%s): expected validation error, got nil", tc.name)
 			}
 		})
+	}
+}
+
+func TestStdioToolURLMediaRequiresEgress(t *testing.T) {
+	for access, wantErr := range map[agentloops.Access]bool{
+		0: true, agentloops.AccessUntrustedInput: true, agentloops.AccessWrite: true, agentloops.AccessExec: true, agentloops.AccessEgress: false,
+	} {
+		tool, err := plugin.NewStdioTool(t.Context(), testBinary(t), access, plugin.WithExtraEnv(testPluginModeEnv+"=tool_url_media"))
+		if err != nil {
+			t.Fatalf("NewStdioTool: %v", err)
+		}
+		for _, input := range []string{`{"type":"image"}`, `{"type":"document"}`} {
+			out, err := tool.Execute(t.Context(), json.RawMessage(input))
+			if (err != nil) != wantErr || (len(out.Media) == 0) != wantErr {
+				t.Errorf("access %d, %s: media=%v err=%v, want error %v", access, input, out.Media, err, wantErr)
+			}
+		}
 	}
 }

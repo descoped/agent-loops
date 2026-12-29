@@ -603,8 +603,8 @@ func TestStdioClientOptionValidation(t *testing.T) {
 	if _, err := mcp.NewStdioClient(ctx, "echo", mcp.WithMaxMessageBytes(0)); err == nil {
 		t.Fatal("expected error for zero maxMessageBytes")
 	}
-	if _, err := mcp.NewStdioClient(ctx, "echo", mcp.WithExtraEnv("INVALID_NO_EQUALS")); err == nil {
-		t.Fatal("expected error for malformed extra env entry")
+	if _, err := mcp.NewStdioClient(ctx, "echo", mcp.WithExtraEnv("A=b", "=s3cr3t")); err == nil || !strings.Contains(err.Error(), "extra env[1]") || strings.Contains(err.Error(), "s3cr3t") {
+		t.Fatalf("expected an error for the malformed extra env entry without its value, got %v", err)
 	}
 	if _, err := mcp.NewStdioClient(ctx, "/nonexistent/mcp-server-binary"); err == nil {
 		t.Fatal("expected error for nonexistent binary")
