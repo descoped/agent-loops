@@ -3,7 +3,7 @@ module github.com/descoped/agent-loops/adapters/wasm
 go 1.26
 
 require (
-	github.com/descoped/agent-loops v0.3.0
+	github.com/descoped/agent-loops v0.3.1
 	github.com/descoped/llm-client/go v0.5.0
 	github.com/tetratelabs/wazero v1.12.0
 )
