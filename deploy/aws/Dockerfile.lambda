@@ -4,7 +4,7 @@
 # zero-dependency runtime/awslambda runner. Works locally with the built-in
 # AWS Lambda Runtime Interface Emulator (RIE) and on AWS Lambda container image
 # deployments. For zip deployments, copy /var/runtime/bootstrap directly.
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
 WORKDIR /src
 
 COPY go.mod go.sum ./

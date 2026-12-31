@@ -3,7 +3,7 @@
 # Static CGO_ENABLED=0 multi-stage container for AWS ECS Fargate Spot (and
 # local Docker / Cloud Run Jobs). Builds ./examples/aws_worker by default;
 # override TARGET_PKG for your own worker binary.
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
 WORKDIR /src
 
 COPY go.mod go.sum ./
