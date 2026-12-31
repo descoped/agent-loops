@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Go 1.27 in the container images:** the Dockerfiles for Lambda, Fargate and Cloud Run build with
+  `golang:1.27-alpine`. The module still supports Go 1.26.
+
 ## [0.4.0] - 2026-12-30
 
 ### Security

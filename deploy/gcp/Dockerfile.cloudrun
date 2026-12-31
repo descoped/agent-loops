@@ -4,7 +4,7 @@
 # or linux/arm64). Builds ./examples/aws_worker by default so quick-start builds
 # run offline with zero credentials; override TARGET_PKG with your own worker
 # wired to adapters/gcs, adapters/gcpauth, and adapters/otel for production.
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
 WORKDIR /src
 
 COPY go.mod go.sum ./
