@@ -4,3 +4,5 @@ github.com/descoped/llm-client/go v0.5.0 h1:ZrJV4wPe/knujn9hDkInYXMx8Wq5N1ZccBaw
 github.com/descoped/llm-client/go v0.5.0/go.mod h1:gaj7xR+LP5yPPfLbZ4nCm8de5zbYV1SkOl3cU4zPD0I=
 golang.org/x/oauth2 v0.36.0 h1:peZ/1z27fi9hUOFCAZaHyrpWG5lwe0RJEEEeH0ThlIs=
 golang.org/x/oauth2 v0.36.0/go.mod h1:YDBUJMTkDnJS+A4BP4eZBjCqtokkg1hODuPjwiGPO7Q=
+golang.org/x/oauth2 v0.38.0 h1:uW7XQbcu1eoiQS7uMJvLOjPMl04bTbmY1VeRPxvbspI=
+golang.org/x/oauth2 v0.38.0/go.mod h1:IxwZNxUULJmpBFf9K/9NTMSIfZZuvuTy1gGxhigP/58=
